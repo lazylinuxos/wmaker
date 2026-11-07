@@ -891,6 +891,12 @@ void wScreenUpdateUsableArea(WScreen *scr)
 
 	if (wPreferences.auto_arrange_icons)
 		wArrangeIcons(scr, True);
+
+	/* Tell the clients: _NET_WORKAREA follows the struts (eg. a panel or
+	 * dock that maps after the screen was set up). Programs that center
+	 * themselves in the work area, as installers and dialogs, otherwise
+	 * went under the panel. */
+	wNETWMUpdateWorkarea(scr);
 }
 
 void wScreenRestoreState(WScreen * scr)
