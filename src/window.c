@@ -429,8 +429,11 @@ void wWindowSetupInitialAttributes(WWindow *wwin, int *level, int *workspace)
 			       &wwin->defined_user_flags, False);
 
 	/* Restore decoration if the user has enabled the
-	 * IgnoreDecorationChanges option */
-	if (wwin->user_flags.ignore_decoration_changes) {
+	 * IgnoreDecorationChanges option: only for the window types that are
+	 * decorated (normal windows, dialogs), so that it can be given to all
+	 * windows ("*") without framing docks, menus, splash screens or
+	 * notifications */
+	if (wwin->user_flags.ignore_decoration_changes && wNETWMHasDecoratedType(wwin)) {
 		WSETUFLAG(wwin, no_titlebar, 0);
 		WSETUFLAG(wwin, no_resizable, 0);
 		WSETUFLAG(wwin, no_miniaturizable, 0);

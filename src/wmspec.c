@@ -1473,9 +1473,11 @@ static Bool handleWindowType(WWindow *wwin, Atom type, int *layer)
 		ret = False;
 	}
 
+	wwin->type = type;
+
 	/* Restore decoration if the user has enabled the
-	 * IgnoreDecorationChanges option */
-	if (WFLAGP(wwin, ignore_decoration_changes)) {
+	 * IgnoreDecorationChanges option (decorated window types only) */
+	if (WFLAGP(wwin, ignore_decoration_changes) && wNETWMHasDecoratedType(wwin)) {
 		wwin->client_flags.no_titlebar = 0;
 		wwin->client_flags.no_resizable = 0;
 		wwin->client_flags.no_miniaturizable = 0;
@@ -1484,7 +1486,6 @@ static Bool handleWindowType(WWindow *wwin, Atom type, int *layer)
 		wwin->client_flags.no_movable = 0;
 	}
 
-	wwin->type = type;
 	*layer = getWindowLayer(wwin);
 
 	return ret;
