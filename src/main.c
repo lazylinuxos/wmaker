@@ -612,6 +612,25 @@ int main(int argc, char **argv)
 		return real_main(argc, argv);
 }
 
+/*
+ * Bind the message catalogs. Done right after setlocale(), before the command
+ * line is parsed, so that --help and the argument errors are translated too.
+ */
+static void init_textdomain(void)
+{
+#ifdef I18N
+	const char *dir = getenv("NLSPATH") ? getenv("NLSPATH") : LOCALEDIR;
+
+	bindtextdomain("WindowMaker", dir);
+	bind_textdomain_codeset("WindowMaker", "UTF-8");
+#if defined(MENU_TEXTDOMAIN)
+	bindtextdomain(MENU_TEXTDOMAIN, dir);
+	bind_textdomain_codeset(MENU_TEXTDOMAIN, "UTF-8");
+#endif
+	textdomain("WindowMaker");
+#endif
+}
+
 static int real_main(int argc, char **argv)
 {
 	int i;
@@ -619,6 +638,7 @@ static int real_main(int argc, char **argv)
 	int d, s;
 
 	setlocale(LC_ALL, "");
+	init_textdomain();
 	wsetabort(wAbort);
 
 	/* for telling WPrefs what's the name of the wmaker binary being ran */
@@ -733,22 +753,7 @@ static int real_main(int argc, char **argv)
 	if (!w_global.locale || strcmp(w_global.locale, "C") == 0 || strcmp(w_global.locale, "POSIX") == 0)
 		w_global.locale = NULL;
 #ifdef I18N
-	if (getenv("NLSPATH")) {
-		bindtextdomain("WindowMaker", getenv("NLSPATH"));
-#if defined(MENU_TEXTDOMAIN)
-		bindtextdomain(MENU_TEXTDOMAIN, getenv("NLSPATH"));
-#endif
-	} else {
-		bindtextdomain("WindowMaker", LOCALEDIR);
-#if defined(MENU_TEXTDOMAIN)
-		bindtextdomain(MENU_TEXTDOMAIN, LOCALEDIR);
-#endif
-	}
-	bind_textdomain_codeset("WindowMaker", "UTF-8");
-#if defined(MENU_TEXTDOMAIN)
-	bind_textdomain_codeset(MENU_TEXTDOMAIN, "UTF-8");
-#endif
-	textdomain("WindowMaker");
+	init_textdomain();
 
 	if (!XSupportsLocale()) {
 		wwarning(_("X server does not support locale"));
