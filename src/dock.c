@@ -62,6 +62,8 @@
 #include "xinerama.h"
 #include "placement.h"
 #include "misc.h"
+#include "appcommand.h"
+#include "wmspec.h"
 #include "event.h"
 
 /**** Local variables ****/
@@ -2372,6 +2374,53 @@ int wDockReceiveDNDDrop(WScreen *scr, XEvent *event)
 }
 #endif	/* USE_DOCK_XDND */
 
+/*
+ * Big WindowMaker: the command of a running application's icon, as it gets
+ * docked. The application's own command line (WM_COMMAND, which Window
+ * Maker takes from /proc/<pid>/cmdline) often does not launch it again (a
+ * script that renamed itself, relative paths): its .desktop file with
+ * gtk-launch instead, else that command line made launchable. Dockapps keep
+ * theirs. Returns a new string (wfree), or NULL.
+ */
+static char *dockedCommandFor(WAppIcon *icon)
+{
+	WWindow *wwin = icon->icon->owner;
+	char *made, *command = NULL;
+
+	if (!wwin || wwin->flags.is_dockapp)
+		return NULL;
+	made = wAppLaunchCommand(icon->wm_instance ? icon->wm_instance : wwin->wm_instance,
+	                         icon->wm_class ? icon->wm_class : wwin->wm_class,
+	                         wNETWMGetPidForWindow(wwin->client_win));
+	if (made) {
+		command = wstrdup(made);
+		free(made);
+	}
+	return command;
+}
+
+/*
+ * Big WindowMaker: whether the application shows a window (mapped,
+ * miniaturized, shaded or hidden: something unhiding brings back). Telegram
+ * or Steam closed to the tray keep running with no window at all: unhiding
+ * them shows nothing.
+ */
+static Bool appHasWindows(WApplication *wapp)
+{
+	WWindow *wwin;
+
+	if (!wapp || !wapp->main_window_desc)
+		return False;
+	for (wwin = wapp->main_window_desc->screen_ptr->focused_window; wwin; wwin = wwin->prev) {
+		if (wwin->main_window != wapp->main_window || wwin->flags.is_dockapp)
+			continue;
+		if (wwin->flags.mapped || wwin->flags.miniaturized || wwin->flags.shaded ||
+		    wwin->flags.hidden)
+			return True;
+	}
+	return False;
+}
+
 Bool wDockAttachIcon(WDock *dock, WAppIcon *icon, int x, int y, Bool update_icon)
 {
 	WWindow *wwin;
@@ -2383,6 +2432,17 @@ Bool wDockAttachIcon(WDock *dock, WAppIcon *icon, int x, int y, Bool update_icon
 
 	if (update_icon)
 		lupdate_icon = True;
+
+	/* A running application's icon, docked: a command that launches it. */
+	if (!icon->docked && icon->icon->owner) {
+		char *made = dockedCommandFor(icon);
+
+		if (made) {
+			if (icon->command)
+				wfree(icon->command);
+			icon->command = made;
+		}
+	}
 
 	if (icon->command == NULL) {
 		/* If icon->owner exists, it means the application is running */
@@ -2539,7 +2599,9 @@ Bool wDockMoveIconBetweenDocks(WDock *src, WDock *dest, WAppIcon *icon, int x, i
 		/* If icon->owner exists, it means the application is running */
 		if (icon->icon->owner) {
 			wwin = icon->icon->owner;
-			command = GetCommandForWindow(wwin->client_win);
+			command = dockedCommandFor(icon);
+			if (!command)
+				command = GetCommandForWindow(wwin->client_win);
 		}
 
 		if (command) {
@@ -4047,6 +4109,17 @@ static void iconDblClick(WObjDescriptor *desc, XEvent *event)
 		wapp = wApplicationOf(btn->icon->owner->main_window);
 
 		assert(wapp != NULL);
+
+		/*
+		 * Big WindowMaker: running with no window (closed to the tray):
+		 * unhiding shows nothing. Its command brings the window back, as
+		 * single-instance applications do when launched again. The icon's
+		 * state stays as it is (the application runs).
+		 */
+		if (btn->command && !btn->launching && !appHasWindows(wapp)) {
+			execCommand(btn, btn->command, NULL);
+			return;
+		}
 
 		unhideHere = (event->xbutton.state & ShiftMask);
 

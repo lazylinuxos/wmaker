@@ -11,6 +11,8 @@ wmaker_SOURCES = 	\
 	WindowMaker.h \
 	actions.c \
 	actions.h \
+	appcommand.c \
+	appcommand.h \
 	appicon.c \
 	appicon.h \
 	application.c \
