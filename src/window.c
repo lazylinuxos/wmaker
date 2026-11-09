@@ -432,8 +432,9 @@ void wWindowSetupInitialAttributes(WWindow *wwin, int *level, int *workspace)
 	 * IgnoreDecorationChanges option: only for the window types that are
 	 * decorated (normal windows, dialogs), so that it can be given to all
 	 * windows ("*") without framing docks, menus, splash screens or
-	 * notifications */
-	if (wwin->user_flags.ignore_decoration_changes && wNETWMHasDecoratedType(wwin)) {
+	 * notifications; nor games in borderless fullscreen */
+	if (wwin->user_flags.ignore_decoration_changes && wNETWMHasDecoratedType(wwin) &&
+	    !wNETWMCoversItsHead(wwin)) {
 		WSETUFLAG(wwin, no_titlebar, 0);
 		WSETUFLAG(wwin, no_resizable, 0);
 		WSETUFLAG(wwin, no_miniaturizable, 0);
@@ -836,6 +837,12 @@ WWindow *wManageWindow(WScreen *scr, Window window)
 
 	/* get geometry stuff */
 	wClientGetNormalHints(wwin, &wattribs, True, &x, &y, &width, &height);
+	/* known from now on (set again when placed): the initial attributes
+	 * check whether the window covers its head (wNETWMCoversItsHead) */
+	wwin->client.x = x;
+	wwin->client.y = y;
+	wwin->client.width = width;
+	wwin->client.height = height;
 
 	/* get colormap windows */
 	GetColormapWindows(wwin);

@@ -1477,7 +1477,8 @@ static Bool handleWindowType(WWindow *wwin, Atom type, int *layer)
 
 	/* Restore decoration if the user has enabled the
 	 * IgnoreDecorationChanges option (decorated window types only) */
-	if (WFLAGP(wwin, ignore_decoration_changes) && wNETWMHasDecoratedType(wwin)) {
+	if (WFLAGP(wwin, ignore_decoration_changes) && wNETWMHasDecoratedType(wwin) &&
+	    !wNETWMCoversItsHead(wwin)) {
 		wwin->client_flags.no_titlebar = 0;
 		wwin->client_flags.no_resizable = 0;
 		wwin->client_flags.no_miniaturizable = 0;
@@ -1504,6 +1505,24 @@ void wNETWMPositionSplash(WWindow *wwin, int *x, int *y, int width, int height)
 /* A window whose decorations come from the application, not from its type:
  * not a desktop, dock, menu, tooltip, splash... A type wmaker does not know
  * (Qt puts _KDE_NET_WM_WINDOW_TYPE_OVERRIDE before NORMAL) counts as normal. */
+/*
+ * A game in "borderless fullscreen" (Wine/Proton, SDL): the size of the
+ * head it is on, without decorations and without the fullscreen state.
+ * IgnoreDecorationChanges ("*", Big WindowMaker frames every program) does
+ * not give it a title bar that would push it down.
+ */
+Bool wNETWMCoversItsHead(WWindow *wwin)
+{
+	WMPoint center;
+	WMRect rect;
+
+	center.x = wwin->client.x + wwin->client.width / 2;
+	center.y = wwin->client.y + wwin->client.height / 2;
+	rect = wGetRectForHead(wwin->screen_ptr, wGetHeadForPoint(wwin->screen_ptr, center));
+	return rect.size.width > 0 && rect.size.height > 0 &&
+		wwin->client.width >= rect.size.width && wwin->client.height >= rect.size.height;
+}
+
 Bool wNETWMHasDecoratedType(WWindow *wwin)
 {
 	Atom t = wwin->type;
