@@ -2384,14 +2384,21 @@ int wDockReceiveDNDDrop(WScreen *scr, XEvent *event)
  */
 static char *dockedCommandFor(WAppIcon *icon)
 {
-	WWindow *wwin = icon->icon->owner;
+	WWindow *wwin = icon->icon->owner, *w;
 	char *made, *command = NULL;
+	int pid;
 
 	if (!wwin || wwin->flags.is_dockapp)
 		return NULL;
+	/* The owner may be the group leader, which has no _NET_WM_PID (GTK):
+	 * then a window of the application that has it. */
+	pid = wNETWMGetPidForWindow(wwin->client_win);
+	for (w = wwin->screen_ptr->focused_window; pid <= 0 && w; w = w->prev) {
+		if (w->main_window == wwin->main_window)
+			pid = wNETWMGetPidForWindow(w->client_win);
+	}
 	made = wAppLaunchCommand(icon->wm_instance ? icon->wm_instance : wwin->wm_instance,
-	                         icon->wm_class ? icon->wm_class : wwin->wm_class,
-	                         wNETWMGetPidForWindow(wwin->client_win));
+	                         icon->wm_class ? icon->wm_class : wwin->wm_class, pid);
 	if (made) {
 		command = wstrdup(made);
 		free(made);

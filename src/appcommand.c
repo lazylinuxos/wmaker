@@ -309,7 +309,7 @@ static int score_file(const char *path, const char *id, const char *wm_instance,
 		else if (strcmp(line, "StartupWMClass") == 0) {
 			if (same(v, wm_class) || same(v, wm_instance))
 				score = score > 6 ? score : 6;
-		} else if (strcmp(line, "Exec") == 0 && exe) {
+		} else if (strcmp(line, "Exec") == 0) {
 			char *prog = exec_program(v);
 
 			if (prog && (same(prog, exe) || same(prog, wm_instance)))

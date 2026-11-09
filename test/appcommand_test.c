@@ -98,6 +98,11 @@ int main(void)
 	s = wAppDesktopIdFor("x", "y", "biglinux-tts-x");
 	expect("Exec program", s, "tts.desktop");
 	free(s);
+	/* Without the executable (no _NET_WM_PID): the instance as the
+	 * program of Exec. */
+	s = wAppDesktopIdFor("biglinux-tts-x", "Other", NULL);
+	expect("Exec program = instance", s, "tts.desktop");
+	free(s);
 	/* Subdirectories: "kde4-okular.desktop". */
 	s = wAppDesktopIdFor("okular", "okular", "okular");
 	expect("subdirectory id", s, "kde4-okular.desktop");
