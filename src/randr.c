@@ -33,6 +33,7 @@
 #include "dock.h"
 #include "workspace.h"
 #include "actions.h"
+#include "defaults.h"
 
 #define RANDR_MAX_OUTPUTS     32
 #define RANDR_DEBOUNCE_DELAY  100   /* milliseconds */
@@ -449,6 +450,8 @@ static void wRandR_Update(WScreen *scr)
 {
     WRandRState *state = (WRandRState *)scr->randr_state;
     XRRScreenResources *sr;
+    WMRect old_screens[RANDR_MAX_OUTPUTS];
+    int old_w, old_h, old_heads;
     int i, j;
 
     /* Assume all outputs removed until server confirms */
@@ -536,7 +539,23 @@ static void wRandR_Update(WScreen *scr)
 
     /* Apply new geometry to the Xinerama head layer */
     i = scr->xine_info.primary_head;
+    old_w = scr->scr_width;
+    old_h = scr->scr_height;
+    old_heads = scr->xine_info.count;
+    if (old_heads > RANDR_MAX_OUTPUTS)
+        old_heads = RANDR_MAX_OUTPUTS;
+    if (scr->xine_info.screens && old_heads > 0)
+        memcpy(old_screens, scr->xine_info.screens, sizeof(WMRect) * old_heads);
+    else
+        old_heads = 0;
     wRandR_ApplyToXinerama(scr, state);
+
+    /* A monitor came, went or moved: draw the background again, for the
+     * new size and heads (wmsetbg fills or centers it on each head). */
+    if (old_w != scr->scr_width || old_h != scr->scr_height ||
+        old_heads != scr->xine_info.count ||
+        memcmp(old_screens, scr->xine_info.screens, sizeof(WMRect) * old_heads) != 0)
+        wDefaultsRefreshBackground(scr);
 
     /* Put the dock back on its monitor: the one the user chose when it is
      * connected (also after it comes back), else the primary one. The

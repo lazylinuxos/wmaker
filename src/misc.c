@@ -33,6 +33,7 @@
 #include <math.h>
 #include <time.h>
 #include <errno.h>
+#include <signal.h>
 
 #include <X11/XKBlib.h>
 
@@ -1058,8 +1059,12 @@ static void track_bg_helper_death(pid_t pid, unsigned int status, void *client_d
 	WScreen *scr = (WScreen *) client_data;
 
 	/* Parameter not used, but tell the compiler that it is ok */
-	(void) pid;
 	(void) status;
+
+	/* A helper stopped by stop_bg_helper() dies after its replacement
+	 * starts: only the current one owns the pipe and the flags. */
+	if (pid != scr->helper_pid)
+		return;
 
 	close(scr->helper_fd);
 	scr->helper_fd = 0;
@@ -1127,6 +1132,24 @@ Bool start_bg_helper(WScreen *scr)
 
 		return True;
 	}
+}
+
+/* Stop the background helper: it reads the screen geometry only when it
+ * starts. Closing the pipe makes it quit too; its death handler ignores it
+ * once helper_pid no longer names it. */
+void stop_bg_helper(WScreen *scr)
+{
+	pid_t pid = scr->helper_pid;
+
+	if (!scr->flags.backimage_helper_launched)
+		return;
+
+	close(scr->helper_fd);
+	scr->helper_fd = 0;
+	scr->helper_pid = 0;
+	scr->flags.backimage_helper_launched = 0;
+	if (pid > 0)
+		kill(pid, SIGTERM);
 }
 
 void SendHelperMessage(WScreen *scr, char type, int workspace, const char *msg)

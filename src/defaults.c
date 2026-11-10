@@ -2177,6 +2177,40 @@ static int getTexture(WScreen * scr, WDefaultEntry * entry, WMPropList * value, 
 	return True;
 }
 
+/*
+ * The screen changed size or its heads moved (RandR): the background was
+ * drawn for the old geometry, and nothing draws the new area (it stays
+ * black). wmsetbg reads the geometry when it starts, so the helper is
+ * stopped and both background keys are set again, as at startup.
+ */
+void wDefaultsRefreshBackground(WScreen *scr)
+{
+	static const char *const keys[] = { "WorkspaceSpecificBack", "WorkspaceBack" };
+	WMPropList *dict = w_global.domain.wmaker ? w_global.domain.wmaker->dictionary : NULL;
+	unsigned int i, k;
+
+	stop_bg_helper(scr);
+
+	for (k = 0; k < wlengthof(keys); k++) {
+		for (i = 0; i < wlengthof(optionList); i++) {
+			WDefaultEntry *entry = &optionList[i];
+			WMPropList *plvalue = NULL;
+			void *tdata = NULL;
+
+			if (strcmp(entry->key, keys[k]) != 0)
+				continue;
+			if (dict)
+				plvalue = WMGetFromPLDictionary(dict, entry->plkey);
+			if (!plvalue)
+				plvalue = entry->plvalue;
+			if (plvalue && (*entry->convert) (scr, entry, plvalue, entry->addr, &tdata)
+			    && tdata && entry->update)
+				(*entry->update) (scr, entry, tdata, entry->extra_data);
+			break;
+		}
+	}
+}
+
 static int getWSBackground(WScreen * scr, WDefaultEntry * entry, WMPropList * value, void *addr, void **ret)
 {
 	WMPropList *elem;
