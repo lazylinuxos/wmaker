@@ -1965,6 +1965,27 @@ static WAppIcon *restore_icon_state(WScreen *scr, WMPropList *info, int type, in
 
 #define COMPLAIN(key) wwarning(_("bad value in dock state info:%s"), key)
 
+/*
+ * A Clip saved where there is no screen any more (a monitor gone: it was at
+ * the left of the third monitor, x=6880, and the screen is now one 1920
+ * wide) is pushed to the nearest edge, which is where the Dock is: it sat
+ * on the Dock's first icon and hid it (its menu, dragging the column), and
+ * the next restart saved it there. A Clip on the Dock's first icon goes to
+ * the top of the other side of the Dock's monitor, where it is by default.
+ */
+static void clipAwayFromDock(WScreen *scr, WAppIcon *clip)
+{
+	WDock *dock = scr->dock;
+	WMRect r;
+
+	if (!dock || clip->x_pos + ICON_SIZE <= dock->x_pos || clip->x_pos >= dock->x_pos + ICON_SIZE ||
+	    clip->y_pos + ICON_SIZE <= dock->y_pos || clip->y_pos >= dock->y_pos + ICON_SIZE)
+		return;
+	r = dockAreaRect(scr);
+	clip->x_pos = dock->on_right_side ? r.pos.x : r.pos.x + (int) r.size.width - ICON_SIZE;
+	clip->y_pos = r.pos.y;
+}
+
 WAppIcon *wClipRestoreState(WScreen *scr, WMPropList *clip_state)
 {
 	WAppIcon *icon;
@@ -1991,6 +2012,7 @@ WAppIcon *wClipRestoreState(WScreen *scr, WMPropList *clip_state)
 			/* check position sanity */
 			if (!onScreen(scr, icon->x_pos, icon->y_pos))
 				wScreenKeepInside(scr, &icon->x_pos, &icon->y_pos, ICON_SIZE, ICON_SIZE);
+			clipAwayFromDock(scr, icon);
 		}
 	}
 #ifdef USE_DOCK_XDND
