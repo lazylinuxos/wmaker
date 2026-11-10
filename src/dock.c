@@ -5354,6 +5354,46 @@ static void drawerConsolidateIcons(WDock *drawer)
 
 
 /* similar to wDockRestoreState, but a lot a specific stuff too... */
+/* Is the Dock's slot y_index taken by one of its icons or another drawer? */
+static Bool dockSlotTaken(WScreen *scr, WDock *self, int y_index)
+{
+	WDock *dock = scr->dock;
+	WDrawerChain *dc;
+	int i;
+
+	for (i = 0; i < dock->max_icons; i++) {
+		WAppIcon *aicon = dock->icon_array[i];
+
+		if (aicon && aicon->yindex == y_index)
+			return True;
+	}
+	for (dc = scr->drawers; dc; dc = dc->next) {
+		if (dc->adrawer != self && dc->adrawer->y_pos == dock->y_pos + y_index * ICON_SIZE)
+			return True;
+	}
+	return False;
+}
+
+/*
+ * The slot for a drawer whose saved slot is taken: the Dock keeps one list
+ * of icons per screen height (Applications, Applications1440...) but the
+ * drawers have one position for all, so with another screen height the
+ * drawer landed on a dock-app (wmake-zones, 2026-11-10) and covered it. The
+ * nearest free slot, below first; the saved one if there is none.
+ */
+static int drawerFreeSlot(WScreen *scr, WDock *self, int y_index)
+{
+	int max = scr->dock->max_icons, d;
+
+	for (d = 0; d < max; d++) {
+		if (y_index + d < max && !dockSlotTaken(scr, self, y_index + d))
+			return y_index + d;
+		if (d > 0 && y_index - d >= 1 && !dockSlotTaken(scr, self, y_index - d))
+			return y_index - d;
+	}
+	return y_index;
+}
+
 static WDock * drawerRestoreState(WScreen *scr, WMPropList *drawer_state)
 {
 	WDock *drawer;
@@ -5403,6 +5443,9 @@ static WDock * drawerRestoreState(WScreen *scr, WMPropList *drawer_state)
 			 * G/D/State file (but uses a lower resolution). */
 			y_index = scr->dock->max_icons - 1;
 		}
+		if (y_index < 1)
+			y_index = 1;
+		y_index = drawerFreeSlot(scr, drawer, y_index);
 		y = scr->dock->y_pos + y_index * ICON_SIZE;
 		moveDock(drawer, x, y);
 	}
