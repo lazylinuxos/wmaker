@@ -342,6 +342,7 @@ WWindow *wWindowCreate(void);
 
 #ifdef USE_XSHAPE
 void wWindowSetShape(WWindow *wwin);
+void wWindowSetInputShape(WWindow *wwin);
 void wWindowClearShape(WWindow *wwin);
 #endif
 

@@ -1284,14 +1284,20 @@ static void handleShapeNotify(XEvent * event)
 		XShapeEvent xshape;
 	} ev;
 
+	if (shev->kind == ShapeInput) {
+		wwin = wWindowFor(shev->window);
+		if (wwin)
+			wWindowSetInputShape(wwin);
+		return;
+	}
+
 	while (XCheckTypedWindowEvent(dpy, shev->window, event->type, &ev.xevent)) {
-		if (ev.xshape.kind == ShapeBounding) {
-			if (ev.xshape.shaped == shev->shaped) {
-				*shev = ev.xshape;
-			} else {
-				XPutBackEvent(dpy, &ev.xevent);
-				break;
-			}
+		/* Only bounding events are merged: an input shape event is not lost */
+		if (ev.xshape.kind == ShapeBounding && ev.xshape.shaped == shev->shaped) {
+			*shev = ev.xshape;
+		} else {
+			XPutBackEvent(dpy, &ev.xevent);
+			break;
 		}
 	}
 

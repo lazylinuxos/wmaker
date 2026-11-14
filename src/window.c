@@ -1309,6 +1309,12 @@ WWindow *wManageWindow(WScreen *scr, Window window)
 	 * related variables (frame_x,frame_y) */
 	wWindowConfigure(wwin, x, y, width, height);
 
+#ifdef USE_XSHAPE
+	/* an input shape set before the window was managed sent no event to us */
+	if (w_global.xext.shape.supported)
+		wWindowSetInputShape(wwin);
+#endif
+
 	/* to make sure the window receives it's new position after reparenting */
 	wWindowSynthConfigureNotify(wwin);
 
@@ -2299,6 +2305,8 @@ void wWindowConfigure(WWindow *wwin, int req_x, int req_y, int req_width, int re
 #ifdef USE_XSHAPE
 	if (w_global.xext.shape.supported && wwin->flags.shaped && resize)
 		wWindowSetShape(wwin);
+	if (w_global.xext.shape.supported && resize)
+		wWindowSetInputShape(wwin);
 #endif
 
 	if (synth_notify)
@@ -2535,6 +2543,8 @@ void wWindowConfigureBorders(WWindow *wwin)
 #ifdef USE_XSHAPE
 		if (w_global.xext.shape.supported && wwin->flags.shaped)
 			wWindowSetShape(wwin);
+		if (w_global.xext.shape.supported)
+			wWindowSetInputShape(wwin);
 #endif
 	}
 }
@@ -2632,6 +2642,25 @@ void wWindowClearShape(WWindow * wwin)
 {
 	XShapeCombineMask(dpy, wwin->frame->core->window, ShapeBounding,
 			  0, wwin->frame->top_width, None, ShapeSet);
+	XFlush(dpy);
+}
+
+/*
+ * The client's input shape goes to the frame of a window without a title
+ * bar and without a resize bar: there the frame is just the client, and a
+ * full-screen window that takes input on parts of it only (an on-screen
+ * keyboard or gamepad) must leave the rest of the screen clickable. With
+ * the frame's default input region, every click over the whole window was
+ * swallowed. A decorated window keeps the default region, so its bars still
+ * take the clicks.
+ */
+void wWindowSetInputShape(WWindow *wwin)
+{
+	if (HAS_TITLEBAR(wwin) || HAS_RESIZEBAR(wwin))
+		XShapeCombineMask(dpy, wwin->frame->core->window, ShapeInput, 0, 0, None, ShapeSet);
+	else
+		XShapeCombineShape(dpy, wwin->frame->core->window, ShapeInput,
+				   0, wwin->frame->top_width, wwin->client_win, ShapeInput, ShapeSet);
 	XFlush(dpy);
 }
 
