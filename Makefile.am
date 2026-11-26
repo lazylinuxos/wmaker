@@ -147,6 +147,7 @@ configure-documentation:
 		--ignore-prg 'enable-aix-soname # renamed in libtool 2.5.3' \
 		--ignore-prg 'enable-pic # new in libtool 2.5.3' \
 		--ignore-prg 'enable-cxx-stdlib # new in libtool 2.6.0' \
+		--ignore-prg 'enable-jobserver # from automake (jobserver.m4, seen in 1.20)' \
 		--ignore-prg 'with-x # no use, it would not work without X'
 
 .PHONY: configure-documentation
