@@ -787,9 +787,17 @@ static void manageAllWindows(WScreen * scr, int crashRecovery)
 		if (wmhints && (wmhints->flags & IconWindowHint)) {
 			for (j = 0; j < nchildren; j++) {
 				if (children[j] == wmhints->icon_window) {
+					XWMHints *own = XGetWMHints(dpy, children[j]);
+
+					/* A dockapp that names its main window as its own icon
+					 * window (wmcliphist) is managed, as when it maps after
+					 * the startup. */
+					if (!own || !(own->flags & IconWindowHint) || own->icon_window != children[j])
+						children[j] = None;
+					if (own)
+						XFree(own);
 					XFree(wmhints);
 					wmhints = NULL;
-					children[j] = None;
 					break;
 				}
 			}
