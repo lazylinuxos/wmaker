@@ -888,7 +888,10 @@ static void setPixmapProperty(Pixmap pixmap)
 	if (kill_old)
 		XKillClient(dpy, old_eset);
 	XUngrabServer(dpy);
-	XFlush(dpy);
+	/* A one-shot wmsetbg exits right after this, and the X server closes
+	 * a client whose socket hung up without reading the requests still
+	 * queued on it: wait until the server has processed the batch. */
+	XSync(dpy, False);
 }
 
 static void changeTexture(BackgroundTexture * texture)
