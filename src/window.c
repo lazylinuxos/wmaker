@@ -590,7 +590,18 @@ static void fixLeaderProperties(WWindow *wwin)
 	for (i = 0; i < 2; i++) {
 		window = leaders[i];
 		if (window) {
-			if (XGetClassHint(dpy, window, classHint) == 0) {
+			Bool named = XGetClassHint(dpy, window, classHint) != 0;
+
+			if (named) {
+				/* GTK 4 leaves WM_CLASS of the leader empty when the
+				 * program names itself after opening the display; the
+				 * balloon shows the instance, the dock matches both. */
+				named = classHint->res_name && classHint->res_name[0] != '\0' &&
+					classHint->res_class && classHint->res_class[0] != '\0';
+				XFree(classHint->res_name);
+				XFree(classHint->res_class);
+			}
+			if (!named) {
 				classHint->res_name = wwin->wm_instance;
 				classHint->res_class = wwin->wm_class;
 				XSetClassHint(dpy, window, classHint);
