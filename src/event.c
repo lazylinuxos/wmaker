@@ -1272,6 +1272,12 @@ static void handleLeaveNotify(XEvent * event)
 		if (desc->handle_leavenotify)
 			(*desc->handle_leavenotify) (desc, event);
 	}
+#ifdef BALLOON_TEXT
+	/* A grab by another client, such as the menu of a dockapp, sends us
+	 * neither the button press nor the enter that would hide the balloon. */
+	if (event->xcrossing.mode == NotifyGrab)
+		wBalloonHide(wScreenForRootWindow(event->xcrossing.root));
+#endif
 }
 
 #ifdef USE_XSHAPE
