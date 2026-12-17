@@ -63,6 +63,7 @@
 #include "misc.h"
 #include "winmenu.h"
 #include "rootmenu.h"
+#include "commandkeys.h"
 
 typedef struct _WDefaultEntry  WDefaultEntry;
 typedef int (WDECallbackConvert) (WScreen *scr, WDefaultEntry *entry, WMPropList *plvalue, void *addr, void **tdata);
@@ -151,6 +152,7 @@ static WDECallbackUpdate updateUsableArea;
 static WDECallbackUpdate setModifierKeyLabels;
 static WDECallbackUpdate setModifierShortKeyLabels;
 static WDECallbackUpdate setHotCornerActions;
+static WDECallbackUpdate setCommandKeys;
 
 static WDECallbackConvert getCursor;
 static WDECallbackUpdate setCursor;
@@ -537,6 +539,8 @@ WDefaultEntry optionList[] = {
 	    &wPreferences.hot_corner_edge, getInt, NULL, NULL, NULL},
 	{"HotCornerActions", "(\"None\", \"None\", \"None\", \"None\")", &wPreferences,
 	    NULL, getPropList, setHotCornerActions, NULL, NULL},
+	{"CommandKeys", "{}", NULL,
+	    NULL, getPropList, setCommandKeys, NULL, NULL},
 	{"WindowListAppIcons", "NO", NULL,
 		&wPreferences.window_list_app_icons, getBool, NULL, NULL, NULL},
 	{"MouseWheelFocus", "NO", NULL,
@@ -3762,6 +3766,26 @@ static int setModifierShortKeyLabels(WScreen * scr, WDefaultEntry * entry, void 
 	}
 
 	WMReleasePropList(array);
+
+	return 0;
+}
+
+static int setCommandKeys(WScreen * scr, WDefaultEntry * entry, void *tdata, void *foo)
+{
+	WWindow *wwin;
+
+	/* Parameter not used, but tell the compiler that it is ok */
+	(void) entry;
+	(void) foo;
+
+	wCommandKeysSet(tdata);
+	WMReleasePropList(tdata);
+
+	for (wwin = scr->focused_window; wwin != NULL; wwin = wwin->prev) {
+		XUngrabKey(dpy, AnyKey, AnyModifier, wwin->frame->core->window);
+		if (!WFLAGP(wwin, no_bind_keys))
+			wWindowSetKeyGrabs(wwin);
+	}
 
 	return 0;
 }

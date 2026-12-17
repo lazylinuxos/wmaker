@@ -69,6 +69,7 @@
 #include "appicon.h"
 #include "superfluous.h"
 #include "rootmenu.h"
+#include "commandkeys.h"
 #include "placement.h"
 #include "misc.h"
 #include "startup.h"
@@ -2809,6 +2810,7 @@ void wWindowSetKeyGrabs(WWindow * wwin)
 	}
 
 	wRootMenuBindShortcuts(wwin->frame->core->window);
+	wCommandKeysGrab(wwin->frame->core->window);
 }
 
 void wWindowResetMouseGrabs(WWindow * wwin)

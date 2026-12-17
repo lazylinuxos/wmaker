@@ -67,6 +67,8 @@ wmaker_SOURCES = 	\
 	randr.h \
 	resources.c \
 	resources.h \
+	commandkeys.c \
+	commandkeys.h \
 	rootmenu.c \
 	rootmenu.h \
 	screen.c \

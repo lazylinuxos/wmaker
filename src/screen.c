@@ -670,6 +670,11 @@ WScreen *wScreenInit(int screen_number)
 		XkbSelectEvents(dpy, XkbUseCoreKbd, XkbNewKeyboardNotifyMask, XkbNewKeyboardNotifyMask);
 #endif				/* KEEP_XKB_LOCK_STATUS */
 
+	/* Keysyms moved to other keycodes (xmodmap), for CommandKeys. Only that
+	 * detail: Xlib selects the others for itself. */
+	if (w_global.xext.xkb.supported)
+		XkbSelectEventDetails(dpy, XkbUseCoreKbd, XkbMapNotify, XkbKeySymsMask, XkbKeySymsMask);
+
 #ifdef USE_RANDR
 	if (w_global.xext.randr.supported)
 		XRRSelectInput(dpy, scr->root_win,

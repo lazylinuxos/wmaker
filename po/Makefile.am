@@ -18,6 +18,7 @@ POTFILES  = \
 	$(top_srcdir)/src/balloon.c \
 	$(top_srcdir)/src/client.c \
 	$(top_srcdir)/src/colormap.c \
+	$(top_srcdir)/src/commandkeys.c \
 	$(top_srcdir)/src/cycling.c \
 	$(top_srcdir)/src/defaults.c \
 	$(top_srcdir)/src/dialog.c \

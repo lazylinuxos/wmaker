@@ -68,6 +68,7 @@
 #include "xinerama.h"
 #include "wmspec.h"
 #include "rootmenu.h"
+#include "commandkeys.h"
 #include "colormap.h"
 #include "screen.h"
 #include "shutdown.h"
@@ -206,6 +207,10 @@ void DispatchEvent(XEvent * event)
 
 	case KeyPress:
 		handleKeyPress(event);
+		break;
+
+	case KeyRelease:
+		wCommandKeysHandle(wScreenForRootWindow(event->xkey.root), &event->xkey, 0);
 		break;
 
 	case MotionNotify:
@@ -597,10 +602,16 @@ static void handleExtensions(XEvent * event)
 			int j;
 			WScreen *scr;
 
+			/* before wReadKeybindings(), that grabs the keys again */
+			wCommandKeysUpdateKeycodes();
 			for (j = 0; j < w_global.screen_count; j++) {
 				scr = wScreenWithNumber(j);
 				wReadKeybindings(scr, w_global.domain.wmaker->dictionary);
 			}
+		} else if (xkb_type == XkbMapNotify) {
+			/* xmodmap: only CommandKeys follow it, the shortcuts keep their keycodes */
+			if (xkbevent->map.changed & XkbKeySymsMask)
+				wCommandKeysKeymapChanged();
 		}
 #ifdef KEEP_XKB_LOCK_STATUS
 		else {
@@ -2211,6 +2222,9 @@ static void handleKeyPress(XEvent * event)
 	 * curpos tracks the last matched internal node.                      *
 	 * NULL means we are at the root (idle).                              *
 	 * ------------------------------------------------------------------ */
+
+	if (w_global.shortcut.curpos == NULL && wCommandKeysHandle(scr, &event->xkey, modifiers))
+		return;
 
 	if (w_global.shortcut.curpos != NULL) {
 		/*  Inside a chain: look for the next key among children */
