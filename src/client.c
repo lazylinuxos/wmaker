@@ -141,6 +141,13 @@ void wClientGetGravityOffsets(WWindow * wwin, int *ofs_x, int *ofs_y)
 		*ofs_x = 1;
 		*ofs_y = 1;
 		break;
+	default:
+		/* WM_NORMAL_HINTS comes from the client: an unknown gravity is
+		 * treated like StaticGravity instead of leaving the offsets
+		 * uninitialized. */
+		*ofs_x = 0;
+		*ofs_y = 0;
+		break;
 	}
 }
 

@@ -305,21 +305,22 @@ static WMArray *GenerateVariants(const char *complete)
 	Bool firstWord = True;
 	WMArray *variants = NULL;
 	char *pos = NULL, *path = NULL, *tmp = NULL, *dir = NULL, *prefix = NULL;
+	const char *sep;
 
 	variants = WMCreateArrayWithDestructor(0, wfree);
 
 	while (*complete == ' ')
 		++complete;
 
-	pos = strrchr(complete, ' ');
-	if (pos != NULL) {
-		complete = pos + 1;
+	sep = strrchr(complete, ' ');
+	if (sep != NULL) {
+		complete = sep + 1;
 		firstWord = False;
 	}
 
-	pos = strrchr(complete, '/');
-	if (pos != NULL) {
-		tmp = wstrndup((char *)complete, pos - complete + 1);
+	sep = strrchr(complete, '/');
+	if (sep != NULL) {
+		tmp = wstrndup(complete, sep - complete + 1);
 		if (*tmp == '~' && *(tmp + 1) == '/' && getenv("HOME")) {
 			dir = wstrdup(getenv("HOME"));
 			dir = wstrappend(dir, tmp + 1);
@@ -327,7 +328,7 @@ static WMArray *GenerateVariants(const char *complete)
 		} else {
 			dir = tmp;
 		}
-		prefix = wstrdup(pos + 1);
+		prefix = wstrdup(sep + 1);
 		ScanFiles(dir, prefix, (unsigned)-1, 0, variants);
 		wfree(dir);
 		wfree(prefix);

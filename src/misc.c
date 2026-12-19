@@ -383,15 +383,17 @@ char *ShrinkString(WMFont *font, const char *string, int width)
 
 char *FindImage(const char *paths, const char *file)
 {
-	char *tmp, *path = NULL;
+	const char *colon;
+	char *path = NULL;
 
-	tmp = strrchr(file, ':');
-	if (tmp) {
-		*tmp = 0;
-		path = wfindfile(paths, file);
-		*tmp = ':';
+	colon = strrchr(file, ':');
+	if (colon) {
+		char *name = wstrndup(file, colon - file);
+
+		path = wfindfile(paths, name);
+		wfree(name);
 	}
-	if (!tmp || !path)
+	if (!path)
 		path = wfindfile(paths, file);
 
 	return path;
