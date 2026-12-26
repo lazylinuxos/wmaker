@@ -25,6 +25,7 @@
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <stdlib.h>
+#include <string.h>
 #include <stdio.h>
 #include <unistd.h>
 #include <math.h>
@@ -333,6 +334,26 @@ void wSetFocusToDirection(WScreen *scr, int direction)
 	}
 }
 
+/* A shaded or fullscreen window does not follow the usable area of its head:
+ * it does so when it is back, see followUsableArea(). */
+static void holdUsableArea(WWindow *wwin)
+{
+	if (!wwin->flags.shaded && !wwin->flags.fullscreen)
+		wwin->held_area = wwin->screen_ptr->usableArea[wGetHeadForWindow(wwin)];
+}
+
+static void followUsableArea(WWindow *wwin)
+{
+	const int head = wGetHeadForWindow(wwin);
+
+	if (wwin->flags.shaded || wwin->flags.fullscreen)
+		return;
+	if (!wwin->flags.maximized)
+		wWindowKeepInUsableArea(wwin, &wwin->held_area);
+	else if (memcmp(&wwin->held_area, &wwin->screen_ptr->usableArea[head], sizeof(WArea)) != 0)
+		wMaximizeWindow(wwin, wwin->flags.maximized | MAX_KEYBOARD, head);
+}
+
 void wShadeWindow(WWindow *wwin)
 {
 
@@ -343,6 +364,7 @@ void wShadeWindow(WWindow *wwin)
 	shade_animate(wwin, SHADE);
 
 	wwin->flags.skip_next_animation = 0;
+	holdUsableArea(wwin);
 	wwin->flags.shaded = 1;
 	wwin->flags.mapped = 0;
 	/* prevent window withdrawal when getting UnmapNotify */
@@ -388,6 +410,7 @@ void wUnshadeWindow(WWindow *wwin)
 
 	wwin->client.y = wwin->frame_y + wwin->frame->top_width;
 	wWindowSynthConfigureNotify(wwin);
+	followUsableArea(wwin);
 
 	/* if the window is focused, set the focus again as it was disabled during
 	 * shading */
@@ -445,11 +468,18 @@ void update_saved_geometry(WWindow *wwin)
 	    (wwin->flags.maximized & MAX_VERTICAL)))
 		return;
 
-	/* save the co-ordinate in the axis in which we AREN'T maximized */
-	if (wwin->flags.maximized & MAX_HORIZONTAL)
+	/* save the co-ordinate in the axis in which we AREN'T maximized,
+	 * and the size, unless it is half of the screen */
+	if (wwin->flags.maximized & MAX_HORIZONTAL) {
 		save_old_geometry(wwin, SAVE_GEOMETRY_Y);
-	if (wwin->flags.maximized & MAX_VERTICAL)
+		if (!(wwin->flags.maximized & (MAX_TOPHALF | MAX_BOTTOMHALF)))
+			save_old_geometry(wwin, SAVE_GEOMETRY_HEIGHT);
+	}
+	if (wwin->flags.maximized & MAX_VERTICAL) {
 		save_old_geometry(wwin, SAVE_GEOMETRY_X);
+		if (!(wwin->flags.maximized & (MAX_LEFTHALF | MAX_RIGHTHALF)))
+			save_old_geometry(wwin, SAVE_GEOMETRY_WIDTH);
+	}
 }
 
 void wMaximizeWindow(WWindow *wwin, int directions, int head)
@@ -1042,6 +1072,7 @@ void wUnmaximizeWindow(WWindow *wwin)
 	wwin->flags.old_maximized = 0;
 	wWindowConfigure(wwin, x, y, w, h);
 	wWindowSynthConfigureNotify(wwin);
+	wWindowKeepInUsableArea(wwin, NULL);
 
 	WMPostNotificationName(WMNChangedState, wwin, "maximize");
 }
@@ -1067,6 +1098,7 @@ void wFullscreenMonitorsWindow(WWindow *wwin, unsigned long top, unsigned long b
 		return;
 	}
 
+	holdUsableArea(wwin);
 	wwin->flags.fullscreen = True;
 	wWindowConfigureBorders(wwin);
 	ChangeStackingLevel(wwin->frame->core, WMFullscreenLevel);
@@ -1102,6 +1134,7 @@ void wFullscreenWindow(WWindow *wwin)
 	if (wwin->flags.fullscreen)
 		return;
 
+	holdUsableArea(wwin);
 	wwin->flags.fullscreen = True;
 
 	wWindowConfigureBorders(wwin);
@@ -1144,6 +1177,7 @@ void wUnfullscreenWindow(WWindow *wwin)
 			 wwin->bfs_geometry.width, wwin->bfs_geometry.height);
 
 	wWindowConfigureBorders(wwin);
+	followUsableArea(wwin);
 	/*
 	   // seems unnecessary, but also harmless (doesn't generate flicker) -Dan
 	   wFrameWindowPaint(wwin->frame);

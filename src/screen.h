@@ -135,6 +135,12 @@ typedef struct _WScreen {
 
     WReservedArea *reservedAreas;      /* used to build totalUsableArea */
 
+    WArea *fittedArea;		       /* the usableArea the windows were fit
+					* into last */
+    int fittedHeads;
+    WMHandlerID *fit_timer;	       /* waits for the struts after a change
+					* of the monitors */
+
     WArea *usableArea;		       /* area of the workspace where
                                         * we can put windows on, as defined
                                         * by other clients (not us) */
@@ -364,6 +370,9 @@ WScreen *wScreenForWindow(Window window);   /* slower than above functions */
 
 void wScreenDestroy(WScreen *scr);
 void wScreenUpdateUsableArea(WScreen *scr);
+
+/* The windows are fit to the new areas once the panels had time to follow. */
+void wScreenMonitorsChanged(WScreen *scr);
 
 void create_logo_image(WScreen *scr);
 #endif

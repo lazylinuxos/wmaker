@@ -1319,6 +1319,13 @@ WWindow *wManageWindow(WScreen *scr, Window window)
 	 * wWindowConfigure() will init the client window's size
 	 * (wwin->client.{width,height}) and all other geometry
 	 * related variables (frame_x,frame_y) */
+	if (!scr->flags.startup) {
+		int fit_width = width, fit_height = height;
+
+		wWindowFitUsableArea(wwin, NULL, &x, &y, &fit_width, &fit_height);
+		width = fit_width;
+		height = fit_height;
+	}
 	wWindowConfigure(wwin, x, y, width, height);
 
 #ifdef USE_XSHAPE
@@ -2221,6 +2228,95 @@ void wWindowSynthConfigureNotify(WWindow *wwin)
 	sevent.xconfigure.override_redirect = False;
 	XSendEvent(dpy, wwin->client_win, False, StructureNotifyMask, &sevent);
 	XFlush(dpy);
+}
+
+/*
+ *----------------------------------------------------------------------
+ * wWindowFitUsableArea()
+ *
+ * Changes the geometry (position of the frame, size of the client) so that
+ * the window stays clear of the panels and docks that reserve room (struts)
+ * on its head: moved first, then smaller, down to the client's minimum.
+ *
+ * from: only along the axes where the window is within this area now, or too
+ * large for it, so a window the user moved across its edge stays there. NULL
+ * for both axes. Nothing changes while the struts may be those of the monitors
+ * before: the windows are fitted when fit_timer fires.
+ *----------------------------------------------------------------------
+ */
+void wWindowFitUsableArea(WWindow *wwin, const WArea *from, int *x, int *y, int *width, int *height)
+{
+	WScreen *scr = wwin->screen_ptr;
+	const int level = wwin->frame->core->stacking->window_level;
+	const int border = HAS_BORDER(wwin) ? 2 * scr->frame_border_width : 0;
+	const int bars = wwin->frame->top_width + wwin->frame->bottom_width;
+	WMRect rect, head_rect;
+	WArea area;
+	int head;
+	Bool fit_x = True, fit_y = True;
+	unsigned int new_width, new_height;
+
+	if (scr->fit_timer || wwin->flags.fullscreen || wwin->flags.maximized || wwin->flags.shaded ||
+	    wwin->moveresize.active || level == WMDockLevel || level == WMDesktopLevel ||
+	    wNETWMReservesArea(wwin))
+		return;
+
+	rect.pos.x = *x;
+	rect.pos.y = *y;
+	rect.size.width = *width + border;
+	rect.size.height = *height + bars + border;
+	head = wGetHeadForRect(scr, rect);
+	head_rect = wGetRectForHead(scr, head);
+	area = scr->usableArea[head];
+
+	/* A game in borderless fullscreen */
+	if (!HAS_TITLEBAR(wwin) && !HAS_BORDER(wwin) &&
+	    rect.size.width >= head_rect.size.width && rect.size.height >= head_rect.size.height)
+		return;
+
+	if (from) {
+		const int frame_width = (int)wwin->frame->core->width + border;
+		const int frame_height = (int)wwin->frame->core->height + border;
+
+		fit_x = frame_width > from->x2 - from->x1 ||
+			(wwin->frame_x >= from->x1 && wwin->frame_x + frame_width <= from->x2);
+		fit_y = frame_height > from->y2 - from->y1 ||
+			(wwin->frame_y >= from->y1 && wwin->frame_y + frame_height <= from->y2);
+	}
+	/* Nothing reserved along the axis: as it always was */
+	if (area.x1 == head_rect.pos.x && area.x2 == head_rect.pos.x + (int)head_rect.size.width)
+		fit_x = False;
+	if (area.y1 == head_rect.pos.y && area.y2 == head_rect.pos.y + (int)head_rect.size.height)
+		fit_y = False;
+
+	new_width = fit_x ? WMIN(*width, area.x2 - area.x1 - border) : *width;
+	new_height = fit_y ? WMIN(*height, area.y2 - area.y1 - border - bars) : *height;
+	if ((int)new_width != *width || (int)new_height != *height) {
+		wWindowConstrainSize(wwin, &new_width, &new_height);
+		*width = new_width;
+		*height = new_height;
+	}
+	if (fit_x)
+		*x = WMAX(area.x1, WMIN(*x, area.x2 - *width - border));
+	if (fit_y)
+		*y = WMAX(area.y1, WMIN(*y, area.y2 - *height - border - bars));
+}
+
+/* Applies wWindowFitUsableArea() to the window where it is. */
+void wWindowKeepInUsableArea(WWindow *wwin, const WArea *from)
+{
+	int x = wwin->frame_x;
+	int y = wwin->frame_y;
+	int width = wwin->client.width;
+	int height = wwin->client.height;
+
+	wWindowFitUsableArea(wwin, from, &x, &y, &width, &height);
+	if (x == wwin->frame_x && y == wwin->frame_y &&
+	    width == wwin->client.width && height == wwin->client.height)
+		return;
+
+	wWindowConfigure(wwin, x, y, width, height);
+	wWindowSynthConfigureNotify(wwin);
 }
 
 /*

@@ -64,6 +64,10 @@
 
 #include "defaults.h"
 
+/* Milliseconds for the panels to reserve their room again after a change of
+ * the monitors. */
+#define FIT_DELAY 1000
+
 #define EVENT_MASK (LeaveWindowMask|EnterWindowMask|PropertyChangeMask\
     |SubstructureNotifyMask|PointerMotionMask \
     |SubstructureRedirectMask|ButtonPressMask|ButtonReleaseMask\
@@ -820,6 +824,68 @@ WScreen *wScreenInit(int screen_number)
 	return scr;
 }
 
+/* The windows of the head make room, and the maximized ones follow the area. */
+static void fitWindowsOfHead(WScreen *scr, int head, const WArea *old_area)
+{
+	const Bool changed = memcmp(old_area, &scr->usableArea[head], sizeof(WArea)) != 0;
+	WWindow *wwin;
+
+	for (wwin = scr->focused_window; wwin != NULL; wwin = wwin->prev) {
+		if (wwin->flags.fullscreen || wwin->flags.shaded || wGetHeadForWindow(wwin) != head)
+			continue;
+		if (wwin->flags.maximized)
+			wMaximizeWindow(wwin, wwin->flags.maximized | MAX_KEYBOARD, head);
+		else if (changed && !scr->flags.startup)
+			wWindowKeepInUsableArea(wwin, old_area);
+	}
+}
+
+/* The areas may be new, but not the heads. */
+static void fitWindows(WScreen *scr, Bool all_heads)
+{
+	const int heads = wXineramaHeads(scr);
+	WArea *area;
+	int i;
+
+	for (i = 0; i < heads; i++) {
+		area = i < scr->fittedHeads ? &scr->fittedArea[i] : &scr->usableArea[i];
+		if (all_heads || memcmp(area, &scr->usableArea[i], sizeof(WArea)) != 0)
+			fitWindowsOfHead(scr, i, area);
+	}
+	scr->fittedArea = wrealloc(scr->fittedArea, sizeof(WArea) * heads);
+	scr->fittedHeads = heads;
+	memcpy(scr->fittedArea, scr->usableArea, sizeof(WArea) * heads);
+}
+
+static void fitTimerFired(void *data)
+{
+	WScreen *scr = data;
+
+	scr->fit_timer = NULL;
+	fitWindows(scr, True);
+}
+
+void wScreenMonitorsChanged(WScreen *scr)
+{
+	if (scr->fit_timer)
+		WMDeleteTimerHandler(scr->fit_timer);
+	scr->fit_timer = WMAddTimerHandler(FIT_DELAY, fitTimerFired, scr);
+}
+
+/* Reservations that leave less than half of the head are not believed: a
+ * strut counts from the edge of the screen, and is wrong after that moved. */
+static void dropAbsurdReservations(WArea *area, WMRect rect)
+{
+	if (area->x2 - area->x1 < (int)rect.size.width / 2) {
+		area->x1 = rect.pos.x;
+		area->x2 = rect.pos.x + rect.size.width;
+	}
+	if (area->y2 - area->y1 < (int)rect.size.height / 2) {
+		area->y1 = rect.pos.y;
+		area->y2 = rect.pos.y + rect.size.height;
+	}
+}
+
 void wScreenUpdateUsableArea(WScreen *scr)
 {
 	/*
@@ -848,6 +914,7 @@ void wScreenUpdateUsableArea(WScreen *scr)
 			scr->totalUsableArea[i].y2 = WMIN(scr->totalUsableArea[i].y2, area.y2);
 		}
 
+		dropAbsurdReservations(&scr->totalUsableArea[i], rect);
 		scr->usableArea[i] = scr->totalUsableArea[i];
 
 		if (wPreferences.no_window_over_icons) {
@@ -864,15 +931,7 @@ void wScreenUpdateUsableArea(WScreen *scr)
 			}
 		}
 
-		if (scr->totalUsableArea[i].x2 - scr->totalUsableArea[i].x1 < rect.size.width / 2) {
-			scr->totalUsableArea[i].x1 = rect.pos.x;
-			scr->totalUsableArea[i].x2 = rect.pos.x + rect.size.width;
-		}
-
-		if (scr->totalUsableArea[i].y2 - scr->totalUsableArea[i].y1 < rect.size.height / 2) {
-			scr->totalUsableArea[i].y1 = rect.pos.y;
-			scr->totalUsableArea[i].y2 = rect.pos.y + rect.size.height;
-		}
+		dropAbsurdReservations(&scr->totalUsableArea[i], rect);
 
 		tmp_area = (scr->totalUsableArea[i].x2 - scr->totalUsableArea[i].x1) *
 		    (scr->totalUsableArea[i].y2 - scr->totalUsableArea[i].y1);
@@ -902,6 +961,9 @@ void wScreenUpdateUsableArea(WScreen *scr)
 	 * themselves in the work area, as installers and dialogs, otherwise
 	 * went under the panel. */
 	wNETWMUpdateWorkarea(scr);
+
+	if (!scr->fit_timer)
+		fitWindows(scr, False);
 }
 
 void wScreenRestoreState(WScreen * scr)

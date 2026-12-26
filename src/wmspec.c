@@ -833,6 +833,15 @@ void wNETWMUpdateWorkarea(WScreen *scr)
 	}
 }
 
+Bool wNETWMReservesArea(WWindow *wwin)
+{
+	WReservedArea *area = wwin->screen_ptr->netdata ? wwin->screen_ptr->netdata->strut : NULL;
+
+	while (area && area->window != wwin->client_win)
+		area = area->next;
+	return area != NULL;
+}
+
 Bool wNETWMGetUsableArea(WScreen *scr, int head, WArea *area)
 {
 	WReservedArea *cur;

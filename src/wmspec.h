@@ -51,6 +51,7 @@ void wNETWMInitStuff(WScreen *scr);
 void wNETWMCleanup(WScreen *scr);
 void wNETWMUpdateWorkarea(WScreen *scr);
 Bool wNETWMGetUsableArea(WScreen *scr, int head, WArea *area);
+Bool wNETWMReservesArea(WWindow *wwin);
 void wNETWMCheckInitialClientState(WWindow *wwin);
 Bool wNETWMHasDecoratedType(WWindow *wwin);
 Bool wNETWMCoversItsHead(WWindow *wwin);

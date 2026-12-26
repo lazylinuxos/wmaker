@@ -28,6 +28,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 #include "WindowMaker.h"
 #include "framewin.h"
@@ -43,6 +44,7 @@
 #include "wmspec.h"
 #include "motif.h"
 #include "misc.h"
+#include "xinerama.h"
 
 
 /*
@@ -151,6 +153,22 @@ void wClientGetGravityOffsets(WWindow * wwin, int *ofs_x, int *ofs_y)
 	}
 }
 
+/* A client that answers each refusal by asking again has its way: it would
+ * never end. */
+static Bool mayRefuseGrowth(WWindow *wwin)
+{
+	struct timespec now;
+
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	if (now.tv_sec - wwin->refused_growth_time > 1)
+		wwin->refused_growths = 0;
+	wwin->refused_growth_time = now.tv_sec;
+	if (wwin->refused_growths >= 4)
+		return False;
+	wwin->refused_growths++;
+	return True;
+}
+
 void wClientConfigure(WWindow * wwin, XConfigureRequestEvent * xcre)
 {
 	XWindowChanges xwc;
@@ -252,6 +270,22 @@ void wClientConfigure(WWindow * wwin, XConfigureRequestEvent * xcre)
 			wwin->flags.maximized &= ~(MAX_VERTICAL | MAX_LEFTHALF | MAX_RIGHTHALF | MAX_MAXIMUS | MAX_CENTRAL);
 
 		wWindowConstrainSize(wwin, (unsigned int *)&nwidth, (unsigned int *)&nheight);
+
+		/* A window that grows on its own stays clear of the panels */
+		if (nwidth > wwin->client.width || nheight > wwin->client.height) {
+			WScreen *scr = wwin->screen_ptr;
+			int x = nx, y = ny, width = nwidth, height = nheight;
+
+			wWindowFitUsableArea(wwin, &scr->usableArea[wGetHeadForWindow(wwin)],
+					     &x, &y, &width, &height);
+			if ((x != nx || y != ny || width != nwidth || height != nheight) &&
+			    mayRefuseGrowth(wwin)) {
+				nx = x;
+				ny = y;
+				nwidth = width;
+				nheight = height;
+			}
+		}
 
 		/* Ignore tiny position adjustments from client ConfigureRequests to prevent
 		 * window jitters (e.g., VirtualBox sending incremental 1-2px corrections). */

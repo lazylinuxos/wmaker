@@ -578,6 +578,7 @@ static void wRandR_Update(WScreen *scr)
     }
 
     /* Refresh usable areas and EWMH hints */
+    wScreenMonitorsChanged(scr);
     wScreenUpdateUsableArea(scr);
     wNETWMUpdateWorkarea(scr);
 

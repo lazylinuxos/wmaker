@@ -199,6 +199,10 @@ typedef struct WWindow {
 		int x, y;
 		unsigned int width, height;	/* original geometry of the window */
 	} bfs_geometry;				/* (before fullscreen) */
+	WArea held_area;			/* usable area of its head, before
+						 * fullscreen or shading */
+	int refused_growths;			/* in a row, see wClientConfigure() */
+	time_t refused_growth_time;
 
 	int maximus_x;				/* size after Maximusizing */
 	int maximus_y;
@@ -357,6 +361,8 @@ void wWindowFocus(WWindow *wwin, WWindow *owin);
 void wWindowUnfocus(WWindow *wwin);
 
 void wWindowUpdateName(WWindow *wwin, const char *newTitle);
+void wWindowFitUsableArea(WWindow *wwin, const WArea *from, int *x, int *y, int *width, int *height);
+void wWindowKeepInUsableArea(WWindow *wwin, const WArea *from);
 void wWindowConstrainSize(WWindow *wwin, unsigned int *nwidth, unsigned int *nheight);
 void wWindowCropSize(WWindow *wwin, unsigned int maxw, unsigned int maxh,
                      unsigned int *nwidth, unsigned int *nheight);
