@@ -62,6 +62,7 @@
 #include "defaults.h"
 #include "workspace.h"
 #include "dock.h"
+#include "dockcontrol.h"
 #include "framewin.h"
 #include "properties.h"
 #include "balloon.h"
@@ -1087,6 +1088,8 @@ static void handleClientMessage(XEvent * event)
 
 		wfree(command);
 
+	} else if (wDockControlHandle(event)) {
+		return;
 	} else if (event->xclient.message_type == w_global.atom.wmaker.wm_function) {
 		WApplication *wapp;
 		int done = 0;

@@ -33,6 +33,7 @@
 #include <math.h>
 #include <limits.h>
 #include <ctype.h>
+#include <signal.h>
 
 #ifndef PATH_MAX
 #define PATH_MAX DEFAULT_PATH_MAX
@@ -46,6 +47,7 @@
 #include "actions.h"
 #include "stacking.h"
 #include "dock.h"
+#include "dockcontrol.h"
 #ifdef USE_RANDR
 #include "randr.h"
 #endif
@@ -474,24 +476,28 @@ static void omnipresentCallback(WMenu *menu, WMenuEntry *entry)
 	}
 }
 
+static void removeIcon(WDock *dock, WAppIcon *aicon)
+{
+	const Bool keepit = aicon->running && wApplicationOf(aicon->main_window);
+
+	wDockDetach(dock, aicon);
+	if (keepit) {
+		/* XXX: can: aicon->icon == NULL ? */
+		PlaceIcon(dock->screen_ptr, &aicon->x_pos, &aicon->y_pos,
+			wGetHeadForWindow(aicon->icon->owner));
+		XMoveWindow(dpy, aicon->icon->core->window, aicon->x_pos, aicon->y_pos);
+		if (!dock->mapped || dock->collapsed)
+			XMapWindow(dpy, aicon->icon->core->window);
+	}
+}
+
 static void removeIcons(WMArray *icons, WDock *dock)
 {
 	WAppIcon *aicon;
-	int keepit;
 	WMArrayIterator it;
 
-	WM_ITERATE_ARRAY(icons, aicon, it) {
-		keepit = aicon->running && wApplicationOf(aicon->main_window);
-		wDockDetach(dock, aicon);
-		if (keepit) {
-			/* XXX: can: aicon->icon == NULL ? */
-			PlaceIcon(dock->screen_ptr, &aicon->x_pos, &aicon->y_pos,
-				wGetHeadForWindow(aicon->icon->owner));
-			XMoveWindow(dpy, aicon->icon->core->window, aicon->x_pos, aicon->y_pos);
-			if (!dock->mapped || dock->collapsed)
-				XMapWindow(dpy, aicon->icon->core->window);
-		}
-	}
+	WM_ITERATE_ARRAY(icons, aicon, it)
+		removeIcon(dock, aicon);
 	WMFreeArray(icons);
 
 	if (wPreferences.auto_arrange_icons)
@@ -2603,6 +2609,7 @@ void wDockReattachIcon(WDock *dock, WAppIcon *icon, int x, int y)
 
 	icon->x_pos = dock->x_pos + x * ICON_SIZE;
 	icon->y_pos = dock->y_pos + y * ICON_SIZE;
+	wDockControlChanged(dock->screen_ptr);
 }
 
 Bool wDockMoveIconBetweenDocks(WDock *src, WDock *dest, WAppIcon *icon, int x, int y)
@@ -2725,6 +2732,8 @@ void wDockDetach(WDock *dock, WAppIcon *icon)
 {
 	int index;
 	Bool update_icon = False;
+
+	wDockControlChanged(dock->screen_ptr);
 
 	/* make the settings panel be closed */
 	if (icon->panel)
@@ -3605,7 +3614,7 @@ static pid_t execCommand(WAppIcon *btn, const char *command, WSavedState *state)
 				state->workspace = scr->current_workspace;
 		}
 		wWindowAddSavedState(btn->wm_instance, btn->wm_class, cmdline, pid, state);
-		wAddDeathHandler(pid, trackDeadProcess, btn->dock);
+		wAddDeathHandler(pid, trackDeadProcess, scr);
 	} else if (state) {
 		wfree(state);
 	}
@@ -3813,6 +3822,7 @@ void wDockTrackWindowLaunch(WDock *dock, Window window)
 
 void wClipUpdateForWorkspaceChange(WScreen *scr, int workspace)
 {
+	wDockControlChanged(scr);
 	if (!wPreferences.flags.noclip) {
 		scr->clip_icon->dock = scr->workspaces[workspace]->clip;
 		if (scr->current_workspace != workspace) {
@@ -3848,13 +3858,12 @@ void wClipUpdateForWorkspaceChange(WScreen *scr, int workspace)
 	}
 }
 
-static void trackDeadProcess(pid_t pid, unsigned int status, void *cdata)
+static Bool finishDeadLaunch(WDock *dock, pid_t pid, unsigned int status)
 {
-	WDock *dock = cdata;
 	WAppIcon *icon;
 	int i;
 
-	for (i = 0; i < dock->max_icons; i++) {
+	for (i = 0; dock && i < dock->max_icons; i++) {
 		icon = dock->icon_array[i];
 		if (!icon)
 			continue;
@@ -3884,9 +3893,27 @@ static void trackDeadProcess(pid_t pid, unsigned int status, void *cdata)
 
 				wMessageDialog(dock->screen_ptr, _("Error"), msg, _("OK"), NULL, NULL);
 			}
-			break;
+			return True;
 		}
 	}
+	return False;
+}
+
+/* The icon may be in another dock than the one it was launched from. */
+static void trackDeadProcess(pid_t pid, unsigned int status, void *cdata)
+{
+	WScreen *scr = cdata;
+	WDrawerChain *drawer;
+	int i;
+
+	if (finishDeadLaunch(scr->dock, pid, status))
+		return;
+	for (i = 0; i < scr->workspace_count; i++)
+		if (finishDeadLaunch(scr->workspaces[i]->clip, pid, status))
+			return;
+	for (drawer = scr->drawers; drawer; drawer = drawer->next)
+		if (finishDeadLaunch(drawer->adrawer, pid, status))
+			return;
 }
 
 /* This function is called when the dock switches state between
@@ -4432,6 +4459,7 @@ static void handleDockMove(WDock *dock, WAppIcon *aicon, XEvent *event)
 				XUnmapWindow(dpy, scr->dock_shadow);
 				moveDock(dock, shad_x, shad_y);
 				XResizeWindow(dpy, scr->dock_shadow, ICON_SIZE, ICON_SIZE);
+				wDockControlChanged(scr);
 			}
 			if (head_changed) {
 				/* the icon yards of both monitors changed */
@@ -5630,4 +5658,193 @@ void wDrawersRestoreState(WScreen *scr)
 		drawerRestoreState(scr, drawer_state);
 		// Note: scr->drawers was updated when the the drawer was created
 	}
+}
+
+/* The next clip to look at after `clip`: only the dock itself, or each one. */
+static WDock *nextClip(WDock *dock, WDock *clip, Bool all_clips)
+{
+	WScreen *scr = dock->screen_ptr;
+	int i = 0;
+
+	if (!all_clips)
+		return clip ? NULL : dock;
+	while (clip && scr->workspaces[i++]->clip != clip)
+		;
+	return i < scr->workspace_count ? scr->workspaces[i]->clip : NULL;
+}
+
+static WAppIcon *iconAtSlot(WDock *dock, int x, int y)
+{
+	WAppIconChain *chain;
+	int i;
+
+	for (i = 0; i < dock->max_icons; i++)
+		if (dock->icon_array[i] && dock->icon_array[i]->xindex == x && dock->icon_array[i]->yindex == y)
+			return dock->icon_array[i];
+	for (chain = dock->type == WM_CLIP ? dock->screen_ptr->global_icons : NULL; chain; chain = chain->next)
+		if (chain->aicon->xindex == x && chain->aicon->yindex == y)
+			return chain->aicon;
+	return NULL;
+}
+
+static Bool slotIsFree(WDock *dock, WAppIcon *moving, Bool all_clips, int x, int y)
+{
+	WDock *clip = NULL;
+	WAppIcon *icon;
+
+	if (dock->type == WM_DOCK && getDrawer(dock->screen_ptr, y))
+		return False;
+	while ((clip = nextClip(dock, clip, all_clips))) {
+		icon = iconAtSlot(clip, x, y);
+		if (icon && icon != moving)
+			return False;
+	}
+	return True;
+}
+
+static Bool slotExists(WDock *dock, int x, int y)
+{
+	return (dock->type != WM_DOCK || y < dock->max_icons) &&
+	       onScreen(dock->screen_ptr, dock->x_pos + x * ICON_SIZE, dock->y_pos + y * ICON_SIZE);
+}
+
+Bool wDockFirstFreeSlot(WDock *dock, WAppIcon *moving, Bool all_clips, int *x, int *y)
+{
+	WScreen *scr = dock->screen_ptr;
+	const int farthest = WMAX(scr->scr_width, scr->scr_height) / ICON_SIZE;
+	int distance;
+
+	if (dock->type == WM_DOCK) {
+		*x = 0;
+		for (*y = 1; slotExists(dock, *x, *y); (*y)++)
+			if (slotIsFree(dock, moving, False, *x, *y))
+				return True;
+		return False;
+	}
+	if (!all_clips)
+		return wDockFindFreeSlot(dock, x, y);
+	for (distance = 1; distance <= farthest; distance++)
+		for (*y = -distance; *y <= distance; (*y)++)
+			for (*x = -distance; *x <= distance; (*x)++)
+				if (WMAX(abs(*x), abs(*y)) == distance && slotExists(dock, *x, *y) &&
+				    slotIsFree(dock, moving, True, *x, *y))
+					return True;
+	return False;
+}
+
+/* The free slot closest to y in this direction, in column x. */
+static Bool findRoom(WDock *dock, WAppIcon *moving, Bool all_clips, int x, int y, int step, int *room)
+{
+	for (; slotExists(dock, x, y) && (x != 0 || y != 0); y += step) {
+		if (slotIsFree(dock, moving, all_clips, x, y)) {
+			*room = y;
+			return True;
+		}
+	}
+	return False;
+}
+
+static void moveIconToSlot(WDock *dock, WAppIcon *icon, int x, int y)
+{
+	wDockReattachIcon(dock, icon, x, y);
+	XMoveWindow(dpy, icon->icon->core->window, icon->x_pos, icon->y_pos);
+}
+
+Bool wDockMakeRoom(WDock *dock, WAppIcon *moving, Bool all_clips, int x, int *y)
+{
+	WDock *clip = NULL;
+	WAppIcon *icon;
+	int room, slot, step = 1;
+
+	while (dock->type == WM_DOCK && getDrawer(dock->screen_ptr, *y))
+		(*y)++;
+	if (!slotExists(dock, x, *y))
+		return False;
+	if (!findRoom(dock, moving, all_clips, x, *y, step, &room)) {
+		step = -1;
+		if (!findRoom(dock, moving, all_clips, x, *y, step, &room))
+			return False;
+	}
+	/* An icon of every workspace moves on in all of them */
+	for (slot = *y; !all_clips && slot != room; slot += step) {
+		icon = iconAtSlot(dock, x, slot);
+		if (icon && icon != moving && icon->omnipresent)
+			return wDockMakeRoom(dock, moving, True, x, y);
+	}
+	for (slot = room; slot != *y; ) {
+		slot -= step;
+		if (slotIsFree(dock, moving, all_clips, x, slot))
+			continue;
+		if (dock->type == WM_DOCK && getDrawer(dock->screen_ptr, slot))
+			continue;
+		while ((clip = nextClip(dock, clip, all_clips))) {
+			icon = iconAtSlot(clip, x, slot);
+			if (icon && icon != moving)
+				moveIconToSlot(icon->dock, icon, x, room);
+		}
+		room = slot;
+	}
+	return True;
+}
+
+void wDockPlaceIcon(WDock *dock, WAppIcon *icon, int x, int y)
+{
+	WDock *from = icon->dock;
+
+	if (from != dock)
+		wDockMoveIconBetweenDocks(from, dock, icon, x, y);
+	if (from != dock && from->type == WM_DRAWER)
+		drawerConsolidateIcons(from);
+	moveIconToSlot(dock, icon, x, y);
+	ChangeStackingLevel(icon->icon->core, dock->lowered ? WMNormalLevel : WMDockLevel);
+	if (dock->type == WM_DOCK || (dock->mapped && !dock->collapsed))
+		XMapWindow(dpy, icon->icon->core->window);
+	else
+		XUnmapWindow(dpy, icon->icon->core->window);
+}
+
+void wDockRemoveIcon(WDock *dock, WAppIcon *icon)
+{
+	WWindow *owner = icon->icon->owner;
+	const pid_t starting = icon->dockapp && icon->launching ? icon->pid : 0;
+
+	if (owner && owner->flags.is_dockapp) {
+		wDockDetach(dock, icon);
+		wClientKill(owner);
+	} else {
+		removeIcon(dock, icon);
+	}
+	/* The process leads a session of its own once execCommand called setsid */
+	if (starting > 0 && kill(-starting, SIGTERM) < 0)
+		kill(starting, SIGTERM);
+	if (dock->type == WM_DRAWER)
+		drawerConsolidateIcons(dock);
+}
+
+WAppIcon *wDockAddApplication(WDock *dock, const char *command, const char *instance,
+			      const char *class, int x, int y)
+{
+	WAppIcon *icon;
+	int index;
+
+	for (index = 1; index < dock->max_icons && dock->icon_array[index]; index++)
+		;
+	if (index >= dock->max_icons)
+		return NULL;
+
+	icon = wAppIconCreateForDock(dock->screen_ptr, command, instance, class, TILE_NORMAL);
+	icon->icon->core->descriptor.handle_mousedown = iconMouseDown;
+	icon->icon->core->descriptor.handle_enternotify = clipEnterNotify;
+	icon->icon->core->descriptor.handle_leavenotify = clipLeaveNotify;
+	icon->icon->core->descriptor.parent_type = WCLASS_DOCK_ICON;
+	icon->icon->core->descriptor.parent = icon;
+	icon->docked = 1;
+	icon->dockapp = 1;
+	icon->dock = dock;
+	dock->icon_array[index] = icon;
+	dock->icon_count++;
+	wDockPlaceIcon(dock, icon, x, y);
+	wAppIconPaint(icon);
+	launchDockedApplication(icon, False);
+	return icon;
 }

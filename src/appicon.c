@@ -38,6 +38,7 @@
 #include "actions.h"
 #include "stacking.h"
 #include "dock.h"
+#include "dockcontrol.h"
 #include "main.h"
 #include "defaults.h"
 #include "workspace.h"
@@ -403,6 +404,10 @@ void wAppIconPaint(WAppIcon *aicon)
 {
 	WApplication *wapp;
 	WScreen *scr = aicon->icon->core->screen_ptr;
+
+	/* Docked, launched, running or gone: each of them paints it. */
+	if (aicon->docked)
+		wDockControlChanged(scr);
 
 	if (aicon->icon->owner)
 		wapp = wApplicationOf(aicon->icon->owner->main_window);

@@ -33,6 +33,8 @@ wmaker_SOURCES = 	\
 	dialog.c \
 	dialog.h \
 	dock.c \
+	dockcontrol.c \
+	dockcontrol.h \
 	dockedapp.c \
 	dockedapp.h \
 	dock.h \

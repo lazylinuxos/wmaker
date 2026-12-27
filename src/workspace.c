@@ -42,6 +42,7 @@
 #include "menu.h"
 #include "application.h"
 #include "dock.h"
+#include "dockcontrol.h"
 #include "actions.h"
 #include "workspace.h"
 #include "appicon.h"
@@ -726,6 +727,7 @@ void wWorkspaceRename(WScreen *scr, int workspace, const char *name)
 	/* update workspace */
 	wfree(scr->workspaces[workspace]->name);
 	scr->workspaces[workspace]->name = wstrdup(buf);
+	wDockControlChanged(scr);
 
 	if (scr->clip_ws_menu) {
 		if (strcmp(scr->clip_ws_menu->entries[workspace + MC_WORKSPACE1]->text, buf) != 0) {

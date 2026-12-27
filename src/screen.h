@@ -249,6 +249,7 @@ typedef struct _WScreen {
     struct WMenu *icon_menu;	       /* icon/appicon menu */
     struct WMenu *workspace_submenu;   /* workspace list for window_menu */
 
+    char *dock_state;		       /* as published by wDockControlChanged() */
     struct WDock *dock;		       /* the application dock */
     struct WMenu *dock_pos_menu;       /* Dock position menu */
     struct WMenu *dock_monitor_menu;   /* Dock monitor menu (rebuilt when opened) */
@@ -334,6 +335,7 @@ typedef struct _WScreen {
 
     struct {
         unsigned int startup:1;	       /* during window manager startup */
+        unsigned int dock_state_pending:1;	/* wDockControlChanged() */
         unsigned int regenerate_icon_textures:1;
         unsigned int dnd_data_convertion_status:1;
         unsigned int root_menu_changed_shortcuts:1;

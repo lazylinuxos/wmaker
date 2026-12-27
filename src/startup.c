@@ -55,6 +55,7 @@
 #include "main.h"
 #include "startup.h"
 #include "dock.h"
+#include "dockcontrol.h"
 #include "workspace.h"
 #include "keybind.h"
 #include "framewin.h"
@@ -861,6 +862,7 @@ static void manageAllWindows(WScreen * scr, int crashRecovery)
 
 	XFree(children);
 	scr->flags.startup = 0;
+	wDockControlChanged(scr);
 	scr->flags.startup2 = 1;
 
 	while (XPending(dpy)) {
