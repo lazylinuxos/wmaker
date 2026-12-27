@@ -112,7 +112,8 @@ static inline void shade_animate(WWindow *wwin, Bool what)
  *	Changes the window focus to the one passed as argument.
  * If the window to focus is not already focused, it will be brought
  * to the head of the list of windows. Previously focused window is
- * unfocused.
+ * unfocused. A window blocked by a modal dialog gives the focus to
+ * the dialog.
  *
  * Side effects:
  *	Window list may be reordered and the window focus is changed.
@@ -136,6 +137,21 @@ void wSetFocusTo(WScreen *scr, WWindow *wwin)
 		old_scr = scr;
 
 	old_focused = old_scr->focused_window;
+
+	if (wwin) {
+		WWindow *blocker = wWindowGetBlocker(wwin);
+		WWindow *owner = wwin->flags.modal ? wWindowFor(wwin->transient_for) : NULL;
+
+		if (blocker && blocker->flags.mapped) {
+			owner = wwin;
+			wwin = blocker;
+		}
+
+		/* let the dialog of a fullscreen window float on top of it */
+		if (owner && owner->flags.fullscreen
+		    && owner->frame->core->stacking->window_level > wwin->frame->core->stacking->window_level)
+			ChangeStackingLevel(owner->frame->core, wwin->frame->core->stacking->window_level);
+	}
 
 	w_global.timestamp.focus_change = timestamp;
 
@@ -280,6 +296,8 @@ void wSetFocusToDirection(WScreen *scr, int direction)
 		if (WFLAGP(candidate, no_focusable))
 			continue;
 		if (!candidate->frame || candidate->frame->workspace != scr->current_workspace)
+			continue;
+		if (wWindowGetBlocker(candidate))
 			continue;
 
 		/* ignore fully covered windows if cannot raised them */
@@ -2365,6 +2383,8 @@ void wSelectWindow(WWindow *wwin, Bool flag)
 
 void wMakeWindowVisible(WWindow *wwin)
 {
+	Window client_win = wwin->client_win;
+
 	if (wwin->frame->workspace != wwin->screen_ptr->current_workspace)
 		wWorkspaceChange(wwin->screen_ptr, wwin->frame->workspace);
 
@@ -2388,6 +2408,23 @@ void wMakeWindowVisible(WWindow *wwin)
 			wSetFocusTo(wwin->screen_ptr, wwin);
 		wRaiseFrame(wwin->frame->core);
 	}
+
+	/* the window can disappear during the animation that restores it */
+	wwin = wWindowFor(client_win);
+	if (wwin)
+		wShowBlocker(wwin);
+}
+
+/* Bring up the modal dialog the window waits for, if it is not on the screen */
+Bool wShowBlocker(WWindow *wwin)
+{
+	WWindow *blocker = wWindowGetBlocker(wwin);
+
+	if (!blocker || blocker->flags.mapped)
+		return False;
+
+	wMakeWindowVisible(blocker);
+	return True;
 }
 
 void movePointerToWindowCenter(WWindow *wwin)

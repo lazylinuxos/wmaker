@@ -378,6 +378,13 @@ static WMArray *makeWindowListArray(WScreen *scr, int include_unmapped, Bool cla
 	WWindow *wwin = scr->focused_window;
 
 	while (wwin) {
+		WWindow *blocker = wWindowGetBlocker(wwin);
+
+		/* the dialog stands for the window it blocks */
+		if (blocker && canReceiveFocus(blocker) > 0 && !WFLAGP(blocker, skip_switchpanel)) {
+			wwin = wwin->prev;
+			continue;
+		}
 		if ((canReceiveFocus(wwin) != 0) &&
 		    (wwin->flags.mapped || wwin->flags.shaded || include_unmapped)) {
 			if (class_only)

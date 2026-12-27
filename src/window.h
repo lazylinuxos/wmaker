@@ -290,6 +290,7 @@ typedef struct WWindow {
 		unsigned int menu_open_for_me:1;/* window commands menu */
 		unsigned int obscured:1;	/* window is obscured */
 
+		unsigned int modal:1;		/* blocks the window it is transient for */
 		unsigned int net_skip_pager:1;
 		unsigned int net_handle_icon:1;
 		unsigned int net_show_desktop:1;
@@ -354,6 +355,8 @@ WWindow *wManageWindow(WScreen *scr, Window window);
 
 void wUnmanageWindow(WWindow *wwin, Bool restore, Bool destroyed);
 
+WWindow *wWindowGetBlocker(WWindow *wwin);
+Bool wWindowBelongsTo(WWindow *wwin, WWindow *owner);
 void wWindowSingleFocus(WWindow *wwin);
 void wWindowFocusPrev(WWindow *wwin, Bool inSameWorkspace);
 void wWindowFocusNext(WWindow *wwin, Bool inSameWorkspace);

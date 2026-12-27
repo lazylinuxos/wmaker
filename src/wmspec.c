@@ -97,7 +97,7 @@ static Atom net_wm_window_type_combo;
 static Atom net_wm_window_type_dnd;
 static Atom net_wm_window_type_normal;
 static Atom net_wm_state;
-static Atom net_wm_state_modal;	/* XXX: what is this?!? */
+static Atom net_wm_state_modal;
 static Atom net_wm_state_sticky;
 static Atom net_wm_state_maximized_vert;
 static Atom net_wm_state_maximized_horz;
@@ -286,7 +286,7 @@ static void setSupportedHints(WScreen *scr)
 	atom[i++] = net_wm_window_type_normal;
 
 	atom[i++] = net_wm_state;
-	/*    atom[i++] = net_wm_state_modal; *//* XXX: not sure where/when to use it. */
+	atom[i++] = net_wm_state_modal;
 	atom[i++] = net_wm_state_sticky;
 	atom[i++] = net_wm_state_shaded;
 	atom[i++] = net_wm_state_maximized_horz;
@@ -1063,6 +1063,8 @@ static void updateStateHint(WWindow *wwin, Bool changedWorkspace, Bool del)
 		if (changedWorkspace || (wPreferences.sticky_icons && !IS_OMNIPRESENT(wwin)))
 			updateWorkspaceHint(wwin, False, False);
 
+		if (wwin->flags.modal)
+			state[i++] = net_wm_state_modal;
 		if (IS_OMNIPRESENT(wwin))
 			state[i++] = net_wm_state_sticky;
 		if (wwin->flags.shaded)
@@ -1244,6 +1246,11 @@ static void doStateAtom(WWindow *wwin, Atom state, int set, Bool init)
 			else
 				wUnshadeWindow(wwin);
 		}
+	} else if (state == net_wm_state_modal) {
+		if (set == _NET_WM_STATE_TOGGLE)
+			set = !wwin->flags.modal;
+
+		wwin->flags.modal = set;
 	} else if (state == net_wm_state_skip_taskbar) {
 		if (set == _NET_WM_STATE_TOGGLE)
 			set = !wwin->client_flags.skip_window_list;

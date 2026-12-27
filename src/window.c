@@ -679,6 +679,30 @@ static int matchIdentifier(const void *item, const void *cdata)
 	return (strcmp(((WFakeGroupLeader *) item)->identifier, (char *)cdata) == 0);
 }
 
+/* Center a transient on its owner, inside the area of the head that is free */
+static void placeTransient(WWindow *owner, int *x, int *y, int width, int height)
+{
+	WScreen *scr = owner->screen_ptr;
+	WMRect rect;
+	WArea area;
+
+	*x = owner->frame_x + (owner->client.width - width) / 2;
+	*y = owner->frame_y + (owner->client.height - height) / 2;
+
+	rect.pos.x = owner->frame_x;
+	rect.pos.y = owner->frame_y;
+	rect.size.width = owner->frame->core->width;
+	rect.size.height = owner->frame->core->height;
+	area = wGetUsableAreaForHead(scr, wGetHeadForRect(scr, rect), NULL, True);
+
+	/* the frame of the transient does not exist yet: the owner's has the same decoration */
+	width += owner->frame->core->width - owner->client.width;
+	height += owner->frame->core->height - owner->client.height;
+
+	*x = WMAX(area.x1, WMIN(*x, area.x2 - width));
+	*y = WMAX(area.y1, WMIN(*y, area.y2 - height));
+}
+
 /*
  *----------------------------------------------------------------
  * wManageWindow--
@@ -1084,7 +1108,7 @@ WWindow *wManageWindow(WScreen *scr, Window window)
 		if (w >= 0 && w < scr->workspace_count && !(IS_OMNIPRESENT(wwin))) {
 			workspace = w;
 		} else {
-			if (wPreferences.open_transients_with_parent && transientOwner)
+			if (transientOwner && (wPreferences.open_transients_with_parent || wwin->flags.modal))
 				workspace = transientOwner->frame->workspace;
 			else
 				workspace = scr->current_workspace;
@@ -1104,6 +1128,8 @@ WWindow *wManageWindow(WScreen *scr, Window window)
 	 * to start iconic.  If geometry was saved, restore it. */
 	{
 		Bool dontBring = False;
+		/* The toolkits fill in PPosition with a position nobody asked for */
+		long given_position = USPosition | (transientOwner && wwin->flags.modal ? 0 : PPosition);
 
 		if (win_state && win_state->state->w > 0) {
 			WMRect rect;
@@ -1128,40 +1154,14 @@ WWindow *wManageWindow(WScreen *scr, Window window)
 
 				wScreenBringInside(scr, &x, &y, width, height);
 			}
-		} else if ((wwin->transient_for == None || wPreferences.window_placement != WPM_MANUAL)
+		} else if ((wwin->transient_for == None || transientOwner
+			    || wPreferences.window_placement != WPM_MANUAL)
 			   && !scr->flags.startup
 			   && !wwin->flags.miniaturized
-			   && !wwin->flags.maximized && !(wwin->normal_hints->flags & (USPosition | PPosition))) {
+			   && !wwin->flags.maximized && !(wwin->normal_hints->flags & given_position)) {
 
-			if (transientOwner && transientOwner->flags.mapped) {
-				int offs = WMAX(20, 2 * transientOwner->frame->top_width);
-				WMRect rect;
-				int head;
-
-				x = transientOwner->frame_x +
-					abs(((int)transientOwner->frame->core->width - (int)width) / 2) + offs;
-				y = transientOwner->frame_y +
-					abs(((int)transientOwner->frame->core->height - (int)height) / 3) + offs;
-
-				/* limit transient windows to be inside their parent's head */
-				rect.pos.x = transientOwner->frame_x;
-				rect.pos.y = transientOwner->frame_y;
-				rect.size.width = transientOwner->frame->core->width;
-				rect.size.height = transientOwner->frame->core->height;
-
-				head = wGetHeadForRect(scr, rect);
-				rect = wGetRectForHead(scr, head);
-
-				if (x < rect.pos.x)
-					x = rect.pos.x;
-				else if (x + width > rect.pos.x + rect.size.width)
-					x = rect.pos.x + rect.size.width - width;
-
-				if (y < rect.pos.y)
-					y = rect.pos.y;
-				else if (y + height > rect.pos.y + rect.size.height)
-					y = rect.pos.y + rect.size.height - height;
-
+			if (transientOwner && !transientOwner->flags.miniaturized) {
+				placeTransient(transientOwner, &x, &y, width, height);
 			} else {
 				PlaceWindow(wwin, &x, &y, width, height);
 			}
@@ -1828,6 +1828,37 @@ void wWindowUnmap(WWindow *wwin)
 	XSelectInput(dpy, wwin->client_win, wwin->event_mask);
 
 	XUnmapWindow(dpy, wwin->frame->core->window);
+}
+
+/* Whether the window is a transient of the owner, or of one of its transients */
+Bool wWindowBelongsTo(WWindow *wwin, WWindow *owner)
+{
+	int remaining = owner->screen_ptr->window_count;	/* WM_TRANSIENT_FOR can form a cycle */
+
+	while (wwin && wwin->transient_for != owner->client_win && remaining-- > 0)
+		wwin = wWindowFor(wwin->transient_for);
+
+	return wwin && wwin->transient_for == owner->client_win;
+}
+
+/* The modal dialog that has to be answered before the window can be used, or NULL */
+WWindow *wWindowGetBlocker(WWindow *wwin)
+{
+	WWindow *blocker = NULL;
+	WWindow *tmp = wwin->screen_ptr->focused_window;
+
+	while (tmp) {
+		/* windows that belong to each other do not block one another */
+		if (tmp->flags.modal && !WFLAGP(tmp, no_focusable)
+		    && wWindowBelongsTo(tmp, wwin) && !wWindowBelongsTo(wwin, tmp)) {
+			blocker = wwin = tmp;
+			tmp = wwin->screen_ptr->focused_window;
+		} else {
+			tmp = tmp->prev;
+		}
+	}
+
+	return blocker;
 }
 
 void wWindowSingleFocus(WWindow *wwin)
@@ -3154,6 +3185,9 @@ static void resizebarMouseDown(WCoreWindow *sender, void *data, XEvent *event)
 	if (event->xbutton.button == Button1)
 		wRaiseFrame(wwin->frame->core);
 
+	if (wShowBlocker(wwin))
+		return;
+
 	if (event->xbutton.window != wwin->frame->resizebar->window) {
 		if (XGrabPointer(dpy, wwin->frame->resizebar->window, True,
 				 ButtonMotionMask | ButtonReleaseMask | ButtonPressMask,
@@ -3337,6 +3371,9 @@ static void titlebarMouseDown(WCoreWindow *sender, void *data, XEvent *event)
 			wSelectWindow(wwin, !wwin->flags.selected);
 			return;
 		}
+		if (wShowBlocker(wwin))
+			return;
+
 		if (event->xbutton.window != wwin->frame->titlebar->window
 		    && XGrabPointer(dpy, wwin->frame->titlebar->window, False,
 				    ButtonMotionMask | ButtonReleaseMask | ButtonPressMask,

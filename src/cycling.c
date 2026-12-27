@@ -246,6 +246,10 @@ void StartWindozeCycle(WWindow *wwin, XEvent *event, Bool next, Bool class_only)
 		wSwitchPanelDestroy(swpanel);
 
 	if (newFocused && !esc_cancel) {
+		WWindow *owner = newFocused->flags.modal ? wWindowFor(newFocused->transient_for) : NULL;
+
+		if (owner)
+			wRaiseFrame(owner->frame->core);
 		wRaiseFrame(newFocused->frame->core);
 		CommitStacking(scr);
 		if (!newFocused->flags.mapped)

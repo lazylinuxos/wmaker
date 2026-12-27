@@ -900,7 +900,20 @@ static void handleButtonPress(XEvent * event)
 	}
 
 	if (desc->parent_type == WCLASS_WINDOW) {
+		WWindow *wwin = desc->parent;
+
 		XSync(dpy, 0);
+
+		/* a blocked window would ignore the click: it calls the dialog instead */
+		if (event->xbutton.window == wwin->client_win && !(event->xbutton.state & MOD_MASK)
+		    && (event->xbutton.button < Button4 || event->xbutton.button > Button7)
+		    && wWindowGetBlocker(wwin)) {
+			XAllowEvents(dpy, AsyncPointer, CurrentTime);
+			XSync(dpy, 0);
+			CloseWindowMenu(scr);
+			wMakeWindowVisible(wwin);
+			return;
+		}
 
 		if (event->xbutton.state & ( MOD_MASK | ControlMask )) {
 			XAllowEvents(dpy, AsyncPointer, CurrentTime);

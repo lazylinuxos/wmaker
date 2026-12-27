@@ -579,6 +579,12 @@ void wClientCheckProperty(WWindow * wwin, XPropertyEvent * event)
 					}
 				}
 				wwin->transient_for = new_owner;
+				if (wwin->frame) {
+					/* raising follows child_of recursively: no cycles */
+					if (owner && wWindowBelongsTo(owner, wwin))
+						owner = NULL;
+					wwin->frame->core->stacking->child_of = owner ? owner->frame->core : NULL;
+				}
 				if (new_owner == None) {
 					if (WFLAGP(wwin, no_miniaturizable)) {
 						wwin->client_flags.no_miniaturizable = 0;
