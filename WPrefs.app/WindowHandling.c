@@ -498,7 +498,7 @@ static void createPanel(Panel * p)
 	panel->mdockB = WMCreateSwitchButton(panel->maxiF);
 	WMResizeWidget(panel->mdockB, 120, 25);
 	WMMoveWidget(panel->mdockB, 10, 61);
-	WMSetButtonText(panel->mdockB, _("The dock"));
+	WMSetButtonText(panel->mdockB, _("Dock and Clip"));
 
 	WMMapSubwidgets(panel->maxiF);
 

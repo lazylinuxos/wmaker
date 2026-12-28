@@ -634,6 +634,7 @@ WScreen *wScreenInit(int screen_number)
 
 	wInitXinerama(scr);
 
+	scr->iconArea = (WArea *) wmalloc(sizeof(WArea) * wXineramaHeads(scr));
 	scr->usableArea = (WArea *) wmalloc(sizeof(WArea) * wXineramaHeads(scr));
 	scr->totalUsableArea = (WArea *) wmalloc(sizeof(WArea) * wXineramaHeads(scr));
 
@@ -643,6 +644,7 @@ WScreen *wScreenInit(int screen_number)
 		scr->usableArea[i].y1 = scr->totalUsableArea[i].y1 = rect.pos.y;
 		scr->usableArea[i].x2 = scr->totalUsableArea[i].x2 = rect.pos.x + rect.size.width;
 		scr->usableArea[i].y2 = scr->totalUsableArea[i].y2 = rect.pos.y + rect.size.height;
+		scr->iconArea[i] = scr->usableArea[i];
 	}
 
 #ifdef USE_RANDR
@@ -744,6 +746,7 @@ WScreen *wScreenInit(int screen_number)
 	abort_no_context:
 		WMFreeArray(scr->fakeGroupLeaders);
 		wfree(scr->totalUsableArea);
+		wfree(scr->iconArea);
 		wfree(scr->usableArea);
 		WMFreeBag(scr->stacking_list);
 		wfree(scr);
@@ -886,12 +889,40 @@ static void dropAbsurdReservations(WArea *area, WMRect rect)
 	}
 }
 
+static void reserveDock(WScreen *scr, WArea *area, int head)
+{
+	WDock *dock = scr->dock;
+
+	if (!dock || !wPreferences.no_window_over_dock || !wAppIconTouchesHead(dock->icon_array[0], head))
+		return;
+	if (dock->on_right_side)
+		area->x2 = WMIN(area->x2, dock->x_pos - DOCK_EXTRA_SPACE);
+	else
+		area->x1 = WMAX(area->x1, dock->x_pos + wPreferences.icon_size + DOCK_EXTRA_SPACE);
+}
+
+/* The Clip may be anywhere: only at a side of the head does it take a column. */
+static void reserveClip(WScreen *scr, WArea *area, int head)
+{
+	WAppIcon *clip = scr->clip_icon;
+	WMRect rect = wGetRectForHead(scr, head);
+
+	if (!clip || wPreferences.flags.noclip || !wPreferences.no_window_over_dock ||
+	    !wAppIconTouchesHead(clip, head))
+		return;
+	if (clip->x_pos <= rect.pos.x)
+		area->x1 = WMAX(area->x1, clip->x_pos + wPreferences.icon_size);
+	else if (clip->x_pos + wPreferences.icon_size >= rect.pos.x + (int)rect.size.width)
+		area->x2 = WMIN(area->x2, clip->x_pos);
+}
+
 void wScreenUpdateUsableArea(WScreen *scr)
 {
 	/*
 	 * scr->totalUsableArea[] will become the usableArea used for Windowplacement,
-	 * scr->usableArea[] will be used for iconplacement, hence no iconyard nor
-	 * border.
+	 * scr->usableArea[] is what the windows are kept in and what the clients are
+	 * told, and scr->iconArea[] will be used for iconplacement: the icons go
+	 * below the Clip and stay visible there.
 	 */
 
 	WArea area;
@@ -915,7 +946,10 @@ void wScreenUpdateUsableArea(WScreen *scr)
 		}
 
 		dropAbsurdReservations(&scr->totalUsableArea[i], rect);
+		scr->iconArea[i] = scr->totalUsableArea[i];
+		reserveDock(scr, &scr->totalUsableArea[i], i);
 		scr->usableArea[i] = scr->totalUsableArea[i];
+		reserveClip(scr, &scr->usableArea[i], i);
 
 		if (wPreferences.no_window_over_icons) {
 			if (wPreferences.icon_yard & IY_VERT) {
@@ -930,8 +964,7 @@ void wScreenUpdateUsableArea(WScreen *scr)
 					scr->totalUsableArea[i].y2 -= wPreferences.icon_size;
 			}
 		}
-
-		dropAbsurdReservations(&scr->totalUsableArea[i], rect);
+		reserveClip(scr, &scr->totalUsableArea[i], i);
 
 		tmp_area = (scr->totalUsableArea[i].x2 - scr->totalUsableArea[i].x1) *
 		    (scr->totalUsableArea[i].y2 - scr->totalUsableArea[i].y1);

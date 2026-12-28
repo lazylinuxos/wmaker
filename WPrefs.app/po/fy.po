@@ -2462,8 +2462,8 @@ msgid "Icons"
 msgstr "ikoanen"
 
 #: ../../WPrefs.app/WindowHandling.c:502
-msgid "The dock"
-msgstr "'t Dok"
+msgid "Dock and Clip"
+msgstr "'t Dok en de Klip"
 
 #: ../../WPrefs.app/WindowHandling.c:510
 msgid "Mod+Wheel"

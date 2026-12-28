@@ -141,11 +141,13 @@ typedef struct _WScreen {
     WMHandlerID *fit_timer;	       /* waits for the struts after a change
 					* of the monitors */
 
-    WArea *usableArea;		       /* area of the workspace where
-                                        * we can put windows on, as defined
-                                        * by other clients (not us) */
-    WArea *totalUsableArea;	       /* same as above, but including
-                                        * the dock and other stuff */
+    WArea *iconArea;		       /* area left by the other clients,
+                                        * where the icons are arranged */
+    WArea *usableArea;		       /* same as above, without the columns
+                                        * of the Dock and the Clip: where
+                                        * we can put windows on */
+    WArea *totalUsableArea;	       /* same as above, without the icons
+                                        * and the workspace border */
 
     WMColor *black;
     WMColor *white;

@@ -2450,8 +2450,8 @@ msgid "Icons"
 msgstr "Simgeler"
 
 #: ../../WPrefs.app/WindowHandling.c:502
-msgid "The dock"
-msgstr "Rıhtım"
+msgid "Dock and Clip"
+msgstr "Rıhtım ve Klip"
 
 #: ../../WPrefs.app/WindowHandling.c:510
 msgid "Mod+Wheel"

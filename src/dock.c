@@ -4466,6 +4466,8 @@ static void handleDockMove(WDock *dock, WAppIcon *aicon, XEvent *event)
 				wScreenUpdateUsableArea(scr);
 				wArrangeIcons(scr, True);
 				wScreenSaveState(scr);
+			} else if (dock->type == WM_CLIP) {
+				wScreenUpdateUsableArea(scr);
 			}
 			done = 1;
 			break;

@@ -2287,9 +2287,10 @@ void wWindowFitUsableArea(WWindow *wwin, const WArea *from, int *x, int *y, int 
 	Bool fit_x = True, fit_y = True;
 	unsigned int new_width, new_height;
 
+	/* A dialog of a panel is at the level of the panel, and is a window like any other */
 	if (scr->fit_timer || wwin->flags.fullscreen || wwin->flags.maximized || wwin->flags.shaded ||
-	    wwin->moveresize.active || level == WMDockLevel || level == WMDesktopLevel ||
-	    wNETWMReservesArea(wwin))
+	    wwin->moveresize.active || (level == WMDockLevel && wwin->transient_for == None) ||
+	    level == WMDesktopLevel || wNETWMReservesArea(wwin))
 		return;
 
 	rect.pos.x = *x;

@@ -177,8 +177,10 @@ static void wRandR_ApplyToXinerama(WScreen *scr, WRandRState *state)
 
     /* Reallocate per-head usable area arrays if the head count changed */
     if (old_count != count) {
+        wfree(scr->iconArea);
         wfree(scr->usableArea);
         wfree(scr->totalUsableArea);
+        scr->iconArea = wmalloc(sizeof(WArea) * count);
         scr->usableArea = wmalloc(sizeof(WArea) * count);
         scr->totalUsableArea = wmalloc(sizeof(WArea) * count);
     }
@@ -191,6 +193,7 @@ static void wRandR_ApplyToXinerama(WScreen *scr, WRandRState *state)
         scr->usableArea[i].y1 = scr->totalUsableArea[i].y1 = r->pos.y;
         scr->usableArea[i].x2 = scr->totalUsableArea[i].x2 = r->pos.x + r->size.width;
         scr->usableArea[i].y2 = scr->totalUsableArea[i].y2 = r->pos.y + r->size.height;
+        scr->iconArea[i] = scr->usableArea[i];
     }
 }
 
