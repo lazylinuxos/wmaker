@@ -31,6 +31,7 @@
 #include "framewin.h"
 #include "stacking.h"
 #include "main.h"
+#include "misc.h"
 #include "keybind.h"
 #include "startup.h"
 #include "xmodifier.h"
@@ -86,6 +87,10 @@ static WMHandlerID keymapTimer = NULL;
 
 /* The keys were compared to the shortcuts since they were set */
 static Bool conflictsChecked = False;
+
+/* _WMAKER_COMMAND_KEYS as last read, and whether CommandKeys were set since */
+static char *foreignKeys = NULL;
+static Bool labelsChanged = True;
 
 static void runCommand(WScreen *scr, const char *command)
 {
@@ -266,6 +271,7 @@ void wCommandKeysSet(WMPropList *dict)
 	CommandKey *ptr;
 	int i;
 
+	labelsChanged = True;
 	while (commandKeys) {
 		ptr = commandKeys;
 		commandKeys = ptr->next;
@@ -410,4 +416,58 @@ Bool wCommandKeysHandle(WScreen *scr, XKeyEvent *event, unsigned int modifiers)
 	if (ptr->mode != RUN_ON_RELEASE)
 		runCommand(scr, ptr->command);
 	return True;
+}
+
+Bool wCommandKeyLabelsUpdate(WScreen *scr)
+{
+	Atom property = XInternAtom(dpy, "_WMAKER_COMMAND_KEYS", False);
+	Atom type;
+	int format;
+	unsigned long count, left;
+	unsigned char *data = NULL;
+	Bool changed = labelsChanged;
+
+	if (XGetWindowProperty(dpy, scr->root_win, property, 0, 4096, False,
+			       XInternAtom(dpy, "UTF8_STRING", False), &type, &format,
+			       &count, &left, &data) == Success && data && format != 8) {
+		XFree(data);
+		data = NULL;
+	}
+	if (strcmp(data ? (char *) data : "", foreignKeys ? foreignKeys : "") != 0) {
+		wfree(foreignKeys);
+		foreignKeys = data ? wstrdup((char *) data) : NULL;
+		changed = True;
+	}
+	if (data)
+		XFree(data);
+	labelsChanged = False;
+	return changed;
+}
+
+char *wCommandKeyLabel(const char *command)
+{
+	char buf[MAX_SHORTCUT_LENGTH];
+	size_t length = strlen(command);
+	const char *line;
+	CommandKey *ptr;
+
+	for (ptr = commandKeys; ptr; ptr = ptr->next)
+		if (strcmp(ptr->command, command) == 0
+		    && GetCanonicalShortcutLabel(ptr->modifier, ptr->keysym, buf, sizeof(buf)))
+			return GetShortcutString(buf);
+
+	for (line = foreignKeys; line; line = strchr(line, '\n')) {
+		size_t end;
+
+		if (*line == '\n')
+			line++;
+		end = strcspn(line, "\n");
+		if (end > length + 1 && end - length - 1 < sizeof(buf)
+		    && strncmp(line, command, length) == 0 && line[length] == '\t') {
+			memcpy(buf, line + length + 1, end - length - 1);
+			buf[end - length - 1] = '\0';
+			return GetShortcutString(buf);
+		}
+	}
+	return NULL;
 }

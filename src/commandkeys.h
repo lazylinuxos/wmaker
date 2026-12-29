@@ -55,4 +55,15 @@ void wCommandKeysGrab(Window window);
 /* Handle a key press or release; True if it was one of the keys */
 Bool wCommandKeysHandle(WScreen *scr, XKeyEvent *event, unsigned int modifiers);
 
+/*
+ * The keys that run the command, as text to show in a menu, or NULL: those of
+ * CommandKeys, or the ones another client grabbed and tells about in the
+ * property _WMAKER_COMMAND_KEYS (UTF8_STRING) of the root window. It has a line
+ * for each command: the command, a tab and the keys, as "Mod4+Shift+z".
+ */
+char *wCommandKeyLabel(const char *command);
+
+/* Reads that property. True if labels may differ since the last call. */
+Bool wCommandKeyLabelsUpdate(WScreen *scr);
+
 #endif

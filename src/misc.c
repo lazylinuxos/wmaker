@@ -877,33 +877,83 @@ Bool GetCanonicalShortcutLabel(unsigned int modifiers, KeySym ksym, char *buf, s
 	return True;
 }
 
+/* The name of a key (a keysym, or a direction of the wheel) as keyboards are labeled */
+static char *keyLabel(const char *key)
+{
+	static const struct {
+		const char *key;
+		const char *label;
+	} labels[] = {
+		{ "space",          N_("Space")      },
+		{ "Return",         "Enter"          },
+		{ "Escape",         "Esc"            },
+		{ "BackSpace",      "Backspace"      },
+		{ "Delete",         "Del"            },
+		{ "ISO_Left_Tab",   "Tab"            },
+		{ "Left",           N_("Left")       },
+		{ "Up",             N_("Up")         },
+		{ "Right",          N_("Right")      },
+		{ "Down",           N_("Down")       },
+		{ "Prior",          "PgUp"           },
+		{ "Page_Up",        "PgUp"           },
+		{ "Next",           "PgDn"           },
+		{ "Page_Down",      "PgDn"           },
+		{ "equal",          "="              },
+		{ "minus",          "-"              },
+		{ "plus",           "+"              },
+		{ "bracketleft",    "["              },
+		{ "bracketright",   "]"              },
+		{ "XF86AudioMute",  N_("Mute")       },
+		{ "WheelUp",        N_("Wheel up")   },
+		{ "WheelDown",      N_("Wheel down") }
+	};
+	char *label;
+	size_t i;
+
+	for (i = 0; i < wlengthof(labels); i++)
+		if (strcmp(key, labels[i].key) == 0)
+			return wstrdup(_(labels[i].label));
+
+	if (strncmp(key, "XF86", 4) == 0)
+		key += 4;
+	label = wstrdup(key);
+	if (label[0] >= 'a' && label[0] <= 'z' && label[1] == '\0')
+		label[0] -= 'a' - 'A';
+	return label;
+}
+
 char *GetShortcutString(const char *shortcut)
 {
+	static const int order[] = {
+		Mod4Mask, ControlMask, Mod1Mask, ShiftMask, Mod2Mask, Mod3Mask, Mod5Mask
+	};
 	char *buffer = NULL;
 	char *k, *tmp, *text;
+	int modifiers = 0;
+	size_t i;
 
 	tmp = text = wstrdup(shortcut);
 
-	/* get modifiers */
 	while ((k = strchr(text, '+')) != NULL) {
 		int mod;
-		const char *lbl;
 
 		*k = 0;
 		mod = wXModifierFromKey(text);
 		if (mod < 0) {
-			wfree(buffer);
+			wfree(tmp);
 			return wstrdup("bug");
 		}
-		lbl = wXModifierToShortcutLabel(mod);
-		if (lbl)
-			buffer = wstrappend(buffer, lbl);
-		else
-			buffer = wstrappend(buffer, text);
+		modifiers |= mod;
 		text = k + 1;
 	}
 
+	for (i = 0; i < wlengthof(order); i++)
+		if (modifiers & order[i])
+			buffer = wstrappend(buffer, wXModifierToShortcutLabel(order[i]));
+
+	text = keyLabel(text);
 	buffer = wstrappend(buffer, text);
+	wfree(text);
 	wfree(tmp);
 
 	return buffer;

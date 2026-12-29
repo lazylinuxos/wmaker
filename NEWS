@@ -29,6 +29,17 @@ is written.
 A command key hides a shortcut on the same key, with a warning.
 
 
+Shortcuts of the root menu
+--------------------------
+
+The root menu writes a shortcut as it is on the keyboard, "Ctrl+Alt+T"
+instead of "^M1+t"; "ModifierKeyShortLabels" still changes the names of the
+modifiers. An EXEC entry without a SHORTCUT also shows the key that runs the
+same command elsewhere: in CommandKeys, or in another program that lists its
+keys in the _WMAKER_COMMAND_KEYS property of the root window, UTF8_STRING,
+one "command<Tab>key" per line, the key as in "Mod4+Shift+z".
+
+
 Directional window focus
 ------------------------
 
