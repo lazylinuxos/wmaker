@@ -9,7 +9,9 @@
  * the client side and one image upload per frame instead of one rectangle
  * per magnified pixel), mouse wheel zoom with fractional factors, smooth
  * (bilinear) or pixel-perfect scaling, free resizing and an optional
- * always-on-top state. Big WindowMaker.
+ * always-on-top state. In a Wayland session it magnifies the whole screen,
+ * not only the X programs, and draws when the screen or the pointer changes.
+ * Big WindowMaker.
  */
 #include <config.h>
 
@@ -30,6 +32,10 @@
 #include <string.h>
 #include <stdio.h>
 #include <time.h>
+
+#ifdef USE_WAYLAND
+#include "wmagnify-wayland.h"
+#endif
 
 /* 30 frames per second; a frame whose source pixels, position and zoom did
  * not change is not drawn again. */
@@ -55,7 +61,11 @@ typedef struct {
 	Bool shared;
 } Buffer;
 
-typedef struct {
+typedef struct BufferData {
+	struct BufferData *next;
+#ifdef USE_WAYLAND
+	WaylandView *view;
+#endif
 	WMWindow *win;
 	WMFrame *frame;
 	Window xwin;
@@ -70,6 +80,7 @@ typedef struct {
 	uint32_t *last;		/* previous capture, to skip unchanged frames */
 	size_t lastSize;
 	int lastX, lastY;
+	double srcScale;	/* captured pixels for each one of the screen */
 	Bool dirty;		/* size, zoom or mode changed: draw */
 
 	int x, y;		/* frozen position */
@@ -89,7 +100,12 @@ typedef struct {
 
 static BufferData *newWindow(double zoom);
 
-int windowCount = 0;
+static BufferData *windows = NULL;
+
+#ifdef USE_WAYLAND
+/* The picture and the pointer come from the Wayland compositor */
+static Bool onWayland = False;
+#endif
 
 Display *dpy, *vdpy;
 WMScreen *scr;
@@ -232,9 +248,10 @@ static void scaleInto(BufferData *data, int gx, int gy, int cx, int cy)
 {
 	XImage *src = data->src.image, *dst = data->dst.image;
 	int sw = src->width, sh = src->height;
-	double zoom = data->zoom;
+	/* what a captured pixel is magnified by */
+	double zoom = data->zoom / data->srcScale;
 	/* pointer position inside the captured image (the center of the view) */
-	double ccx = cx - gx + 0.5, ccy = cy - gy + 0.5;
+	double ccx = (cx - gx + 0.5) * data->srcScale, ccy = (cy - gy + 0.5) * data->srcScale;
 	int w = data->width, h = data->height;
 	int *mapX = malloc(sizeof(int) * w);
 	unsigned *fracX = malloc(sizeof(unsigned) * w);
@@ -370,60 +387,22 @@ static void putFrame(BufferData *data)
 	}
 }
 
-static void updateImage(BufferData *data, int cx, int cy)
+/* A new size makes the buffer again, and then the frame is drawn */
+static Bool fitBuffer(BufferData *data, Buffer *b, Display *d, int width, int height)
 {
-	int scrW = WidthOfScreen(DefaultScreenOfDisplay(vdpy));
-	int scrH = HeightOfScreen(DefaultScreenOfDisplay(vdpy));
-	int sw = (int)ceil(data->width / data->zoom) + 2;
-	int sh = (int)ceil(data->height / data->zoom) + 2;
-	int gx, gy;
-	size_t bytes;
+	if (b->image && b->image->width == width && b->image->height == height)
+		return True;
+	data->dirty = True;
+	return allocBuffer(b, d, width, height);
+}
 
-	if (sw > scrW)
-		sw = scrW;
-	if (sh > scrH)
-		sh = scrH;
-	if (!data->src.image || data->src.image->width != sw || data->src.image->height != sh) {
-		if (!allocBuffer(&data->src, vdpy, sw, sh))
-			return;
-		data->dirty = True;
-	}
-	if (!data->dst.image || data->dst.image->width != data->width || data->dst.image->height != data->height) {
-		if (!allocBuffer(&data->dst, dpy, data->width, data->height))
-			return;
-		data->dirty = True;
-	}
+/* Draws the captured area, which starts at gx, gy, with cx, cy in the center */
+static void showCapture(BufferData *data, int gx, int gy, int cx, int cy)
+{
+	size_t bytes = (size_t)data->src.image->bytes_per_line * data->src.image->height;
+	double t0;
 
-	/* the captured area stays inside the screen: near an edge the pointer
-	 * is shown off center instead of a black border */
-	gx = cx - sw / 2;
-	gy = cy - sh / 2;
-	if (gx < 0)
-		gx = 0;
-	if (gy < 0)
-		gy = 0;
-	if (gx + sw > scrW)
-		gx = scrW - sw;
-	if (gy + sh > scrH)
-		gy = scrH - sh;
-
-	double t0 = data->stats ? now() : 0;
-#ifdef USE_XSHM
-	if (data->src.shared) {
-		if (!XShmGetImage(vdpy, DefaultRootWindow(vdpy), data->src.image, gx, gy, AllPlanes))
-			return;
-	} else
-#endif
-	{
-		if (!XGetSubImage(vdpy, DefaultRootWindow(vdpy), gx, gy, sw, sh, AllPlanes, ZPixmap,
-				  data->src.image, 0, 0))
-			return;
-	}
 	data->captures++;
-	if (data->stats)
-		data->tCapture += now() - t0;
-
-	bytes = (size_t)data->src.image->bytes_per_line * sh;
 	if (!data->dirty && data->last && data->lastSize == bytes && data->lastX == cx && data->lastY == cy &&
 	    memcmp(data->last, data->src.image->data, bytes) == 0)
 		return;	/* nothing changed */
@@ -454,6 +433,53 @@ static void updateImage(BufferData *data, int cx, int cy)
 	data->frames++;
 }
 
+static void updateImage(BufferData *data, int cx, int cy)
+{
+	int scrW = WidthOfScreen(DefaultScreenOfDisplay(vdpy));
+	int scrH = HeightOfScreen(DefaultScreenOfDisplay(vdpy));
+	int sw = (int)ceil(data->width / data->zoom) + 2;
+	int sh = (int)ceil(data->height / data->zoom) + 2;
+	int gx, gy;
+
+	if (sw > scrW)
+		sw = scrW;
+	if (sh > scrH)
+		sh = scrH;
+	if (!fitBuffer(data, &data->src, vdpy, sw, sh) ||
+	    !fitBuffer(data, &data->dst, dpy, data->width, data->height))
+		return;
+
+	/* the captured area stays inside the screen: near an edge the pointer
+	 * is shown off center instead of a black border */
+	gx = cx - sw / 2;
+	gy = cy - sh / 2;
+	if (gx < 0)
+		gx = 0;
+	if (gy < 0)
+		gy = 0;
+	if (gx + sw > scrW)
+		gx = scrW - sw;
+	if (gy + sh > scrH)
+		gy = scrH - sh;
+
+	double t0 = data->stats ? now() : 0;
+#ifdef USE_XSHM
+	if (data->src.shared) {
+		if (!XShmGetImage(vdpy, DefaultRootWindow(vdpy), data->src.image, gx, gy, AllPlanes))
+			return;
+	} else
+#endif
+	{
+		if (!XGetSubImage(vdpy, DefaultRootWindow(vdpy), gx, gy, sw, sh, AllPlanes, ZPixmap,
+				  data->src.image, 0, 0))
+			return;
+	}
+	if (data->stats)
+		data->tCapture += now() - t0;
+
+	showCapture(data, gx, gy, cx, cy);
+}
+
 static void updateTitle(BufferData *data)
 {
 	char buf[64], zoom[16];
@@ -467,6 +493,29 @@ static void updateTitle(BufferData *data)
 	WMSetWindowTitle(data->win, buf);
 }
 
+static void printStats(BufferData *data)
+{
+	double t;
+
+	if (!data->stats)
+		return;
+	t = now();
+	if (t - data->statStart < 5)
+		return;
+	fprintf(stderr, "wmagnify: %.1f frames/s drawn, %.1f captures/s, zoom %.2f, %dx%d, "
+		"ms per frame: capture %.2f scale %.2f put %.2f\n",
+		data->frames / (t - data->statStart), data->captures / (t - data->statStart),
+		data->zoom, data->width, data->height,
+		data->captures ? 1000 * data->tCapture / data->captures : 0,
+		data->frames ? 1000 * data->tScale / data->frames : 0,
+		data->frames ? 1000 * data->tPut / data->frames : 0);
+	data->frames = data->captures = 0;
+	data->tCapture = data->tScale = data->tPut = 0;
+	data->statStart = t;
+}
+
+/* The X server cannot tell when the screen or the pointer changes: looks again
+ * after every delay. In a Wayland session it is called when something changed. */
 static void update(void *d)
 {
 	BufferData *data = (BufferData *) d;
@@ -480,28 +529,77 @@ static void update(void *d)
 		ry = data->y;
 	} else {
 		XQueryPointer(dpy, DefaultRootWindow(dpy), &win, &win, &rx, &ry, &bla, &bla, &ubla);
+#ifdef USE_WAYLAND
+		if (onWayland)
+			waylandPointer(&rx, &ry);
+#endif
 	}
+#ifdef USE_WAYLAND
+	if (onWayland) {
+		waylandCapture(data->view, rx, ry, (int)ceil(data->width / data->zoom) + 2,
+			       (int)ceil(data->height / data->zoom) + 2);
+		return;
+	}
+#endif
 	updateImage(data, rx, ry);
-
-	if (data->stats) {
-		double t = now();
-
-		if (t - data->statStart >= 5) {
-			fprintf(stderr, "wmagnify: %.1f frames/s drawn, %.1f captures/s, zoom %.2f, %dx%d, "
-				"ms per frame: capture %.2f scale %.2f put %.2f\n",
-				data->frames / (t - data->statStart), data->captures / (t - data->statStart),
-				data->zoom, data->width, data->height,
-				data->captures ? 1000 * data->tCapture / data->captures : 0,
-				data->frames ? 1000 * data->tScale / data->frames : 0,
-				data->frames ? 1000 * data->tPut / data->frames : 0);
-			data->frames = data->captures = 0;
-			data->tCapture = data->tScale = data->tPut = 0;
-			data->statStart = t;
-		}
-	}
+	printStats(data);
 
 	data->tid = WMAddTimerHandler(data->refreshrate, update, data);
 }
+
+/* The view changed: does not wait for the next time */
+static void refresh(BufferData *data)
+{
+	if (data->tid)
+		WMDeleteTimerHandler(data->tid);
+	data->tid = NULL;
+	update(data);
+}
+
+#ifdef USE_WAYLAND
+static void pointerMoved(void)
+{
+	BufferData *data;
+
+	for (data = windows; data; data = data->next)
+		if (!data->frozen)
+			update(data);
+}
+
+static void captured(void *d, const WaylandImage *image)
+{
+	BufferData *data = (BufferData *) d;
+	int x, y;
+
+	if (!fitBuffer(data, &data->src, dpy, image->width, image->height) ||
+	    !fitBuffer(data, &data->dst, dpy, data->width, data->height))
+		return;
+	for (y = 0; y < image->height; y++) {
+		const uint32_t *row = image->pixels + (size_t)y * image->width;
+
+		if (fast32(data->src.image))
+			memcpy(data->src.image->data + (size_t)y * data->src.image->bytes_per_line, row,
+			       image->width * sizeof(uint32_t));
+		else
+			for (x = 0; x < image->width; x++)
+				XPutPixel(data->src.image, x, y, row[x]);
+	}
+	data->srcScale = image->scale;
+	showCapture(data, image->x, image->y, image->pointerX, image->pointerY);
+	printStats(data);
+}
+
+static void waylandInput(int fd, int mask, void *d)
+{
+	(void)fd;
+	(void)mask;
+	(void)d;
+	if (!waylandDispatch()) {
+		werror("lost the connection to the Wayland compositor");
+		exit(1);
+	}
+}
+#endif
 
 static void setZoom(BufferData *data, double zoom)
 {
@@ -514,9 +612,7 @@ static void setZoom(BufferData *data, double zoom)
 	data->zoom = zoom;
 	data->dirty = True;
 	updateTitle(data);
-	update(data);
-	WMDeleteTimerHandler(data->tid);
-	data->tid = WMAddTimerHandler(data->refreshrate, update, data);
+	refresh(data);
 }
 
 static void stepZoom(BufferData *data, int dir)
@@ -569,6 +665,7 @@ static void resizedWindow(void *d, WMNotification * notif)
 	data->height = size.height;
 	WMResizeWidget(data->frame, size.width, size.height);
 	data->dirty = True;
+	refresh(data);
 }
 
 static void exposeHandler(XEvent *event, void *d)
@@ -599,13 +696,21 @@ static void buttonHandler(XEvent *event, void *d)
 static void closeWindow(WMWidget * w, void *d)
 {
 	BufferData *data = (BufferData *) d;
+	BufferData **p;
 
-	windowCount--;
-	if (windowCount == 0) {
+	for (p = &windows; *p != data; p = &(*p)->next)
+		;
+	*p = data->next;
+	if (!windows) {
 		WMReleaseApplication();
 		exit(0);
 	} else {
-		WMDeleteTimerHandler(data->tid);
+		if (data->tid)
+			WMDeleteTimerHandler(data->tid);
+#ifdef USE_WAYLAND
+		if (data->view)
+			waylandDestroyView(data->view);
+#endif
 		WMDestroyWidget(w);
 		freeBuffer(&data->src);
 		freeBuffer(&data->dst);
@@ -636,6 +741,10 @@ static void keyHandler(XEvent * event, void *d)
 			if (data->frozen) {
 				data->x = event->xkey.x_root;
 				data->y = event->xkey.y_root;
+#ifdef USE_WAYLAND
+				if (onWayland)
+					waylandPointer(&data->x, &data->y);
+#endif
 			}
 			data->dirty = True;
 			updateTitle(data);
@@ -670,6 +779,8 @@ static void keyHandler(XEvent * event, void *d)
 			setZoom(data, buf[0] - '0');
 			break;
 		}
+		if (data->dirty)
+			refresh(data);
 	}
 }
 
@@ -682,9 +793,10 @@ static BufferData *newWindow(double zoom)
 	WMFrame *frame;
 	BufferData *data;
 
-	windowCount++;
-
 	data = wmalloc(sizeof(BufferData));
+	data->next = windows;
+	windows = data;
+	data->srcScale = 1;
 	data->zoom = zoom;
 	data->refreshrate = refreshrate;
 	data->smooth = startSmooth;
@@ -726,7 +838,11 @@ static BufferData *newWindow(double zoom)
 	WMSetWindowCloseAction(win, closeWindow, data);
 	if (startAbove)
 		setAbove(data, True);
-	data->tid = WMAddTimerHandler(data->refreshrate, update, data);
+#ifdef USE_WAYLAND
+	if (onWayland)
+		data->view = waylandCreateView(captured, data);
+#endif
+	refresh(data);
 
 	return data;
 }
@@ -817,6 +933,14 @@ int main(int argc, char **argv)
 	} else {
 		vdpy = dpy;
 	}
+
+#ifdef USE_WAYLAND
+	/* -display and -vdisplay choose an X server */
+	if (!vdisplay && !*display && getenv("WAYLAND_DISPLAY") && waylandOpen(pointerMoved)) {
+		onWayland = True;
+		WMAddInputHandler(waylandFd(), WIReadMask, waylandInput, NULL);
+	}
+#endif
 
 	black = BlackPixel(dpy, DefaultScreen(dpy));
 

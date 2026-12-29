@@ -11,6 +11,11 @@ wmagnify \- magnify parts of the screen
 \fBwmagnify\fR is a tool which allows you to magnify parts of the screen. The
 main difference from \fBxmag\fR is that the image is refreshed automatically,
 following the cursor on the screen.
+.PP
+In a Wayland session whose compositor offers the \fBwlr-screencopy\fR,
+\fBwlr-layer-shell\fR and \fBext-input-observation\fR protocols the whole screen
+is magnified, not only the X programs. The \fB\-display\fR and
+\fB\-vdisplay\fR options select an X display instead.
 
 .SH OPTIONS
 The following command line options are available:

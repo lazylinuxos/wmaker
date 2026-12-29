@@ -563,6 +563,12 @@ to a bug that manifests as messed icons and textures.
 Disables support for @emph{XRes} resource window extension support.
 Which is used to find the underlying processes (and PIDs) displaying the windows.
 
+@item --disable-wayland
+Builds @command{wmagnify} without the capture of @emph{Wayland} screens.
+With it, a compositor that offers the needed protocols shows the whole screen in the magnifier; without
+it, only the X programs appear there.
+It needs @emph{wayland-client}, @emph{wayland-protocols} and @emph{wlr-protocols}.
+
 @item --disable-shape
 Disables support for @emph{shaped} windows (for @command{oclock}, @command{xeyes}, etc.).
 

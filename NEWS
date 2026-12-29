@@ -40,6 +40,14 @@ keys in the _WMAKER_COMMAND_KEYS property of the root window, UTF8_STRING,
 one "command<Tab>key" per line, the key as in "Mod4+Shift+z".
 
 
+wmagnify in a Wayland session
+-----------------------------
+
+wmagnify magnifies the whole screen of a Wayland session, not only the X
+programs, when the compositor offers wlr-screencopy, wlr-layer-shell and
+ext-input-observation.
+
+
 Directional window focus
 ------------------------
 
