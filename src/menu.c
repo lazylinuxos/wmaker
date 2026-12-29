@@ -75,6 +75,8 @@ static void updateTexture(WMenu * menu);
 static int saveMenuRecurs(WMPropList * menus, WScreen * scr, WMenu * menu);
 static int restoreMenuRecurs(WScreen *scr, WMPropList *menus, WMenu *menu, const char *path);
 static void selectEntry(WMenu * menu, int entry_no);
+static WMenu *parentMenu(WMenu * menu);
+static Bool pointerOnSubmenuEntry(WScreen *scr, WMenu *root);
 static void closeCascade(WMenu * menu);
 
 /****** Notification Observers ******/
@@ -921,12 +923,18 @@ static int check_key(WMenu * menu, XKeyEvent * event)
 	return -1;
 }
 
+/* What keyboardMenu() returns when a click took the menu over */
+#define MENU_LEFT_TO_POINTER 2
+
 static int keyboardMenu(WMenu * menu)
 {
 	XEvent event;
 	KeySym ksym = NoSymbol;
 	int done = 0;
 	int index;
+	int result;
+	WMenu *root;
+	WScreen *scr = menu->frame->screen_ptr;
 	WMenuEntry *entry;
 	int old_pos_x = menu->frame_x;
 	int old_pos_y = menu->frame_y;
@@ -1034,7 +1042,10 @@ static int keyboardMenu(WMenu * menu)
 						XUngrabKeyboard(dpy, CurrentTime);
 
 						selectEntry(menu->cascades[entry->cascade], 0);
-						if (!keyboardMenu(menu->cascades[entry->cascade]))
+						result = keyboardMenu(menu->cascades[entry->cascade]);
+						if (result == MENU_LEFT_TO_POINTER)
+							done = 3;
+						else if (!result)
 							done = 1;
 
 						XGrabKeyboard(dpy, menu->frame->core->window, True,
@@ -1070,14 +1081,19 @@ static int keyboardMenu(WMenu * menu)
 			break;
 
 		default:
-			if (event.type == ButtonPress)
-				done = 1;
-
+			/* the click may close this menu and open another one */
+			root = parentMenu(menu);
 			WMHandleEvent(&event);
+
+			if (event.type == ButtonPress)
+				done = pointerOnSubmenuEntry(scr, root) ? 3 : 1;
 		}
 	}
 
 	XUngrabKeyboard(dpy, CurrentTime);
+
+	if (done == 3)
+		return MENU_LEFT_TO_POINTER;
 
 	if (done == 2 && menu->selected_entry >= 0) {
 		entry = menu->entries[menu->selected_entry];
@@ -1424,6 +1440,26 @@ static WMenu *parentMenu(WMenu * menu)
 	}
 
 	return menu;
+}
+
+/* Whether the pointer is on an entry that opens a submenu, in the root menu or
+ * in one opened from it. */
+static Bool pointerOnSubmenuEntry(WScreen *scr, WMenu *root)
+{
+	WMenu *under;
+	WMenuEntry *entry;
+	int x, y, entry_no;
+
+	under = findMenu(scr, &x, &y);
+	if (under == NULL || parentMenu(under) != root)
+		return False;
+
+	entry_no = getEntryAt(under, x, y);
+	if (entry_no < 0 || entry_no >= under->entry_no)
+		return False;
+
+	entry = under->entries[entry_no];
+	return entry->flags.enabled && entry->cascade >= 0;
 }
 
 /*
