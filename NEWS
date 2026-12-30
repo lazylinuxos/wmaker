@@ -3,6 +3,51 @@ NEWS for veteran Window Maker users
 
 -- 0.97.0
 
+Keys that run a command
+-----------------------
+
+The function keys of a keyboard (volume, brightness, Copy, Undo, Help...)
+can run a command without an entry in the root menu. They are defined in
+~/GNUstep/Defaults/WindowMaker:
+
+    CommandKeys = {
+      XF86AudioMute = "command";
+      XF86AudioRaiseVolume = ("command", Repeat);
+      XF86Copy = ("command", Release);
+      SunFront = ":RaiseLower";
+    };
+
+With Repeat, the command also runs while the key is held. With Release, it
+runs when the key is released: the command can then type into the focused
+window. ":RaiseLower" raises or lowers the focused window.
+A key that is on several keycodes (the play key of a headset and of a
+keyboard) runs the command from up to four of them, those where it is
+unshifted in the first group, also after the keyboard, the layout or the
+keymap changes (another keyboard, setxkbmap, xmodmap). A keysym found only
+with Shift is its key without it ("exclam" is a plain "1"), unless Shift+
+is written.
+A command key hides a shortcut on the same key, with a warning.
+
+
+Shortcuts of the root menu
+--------------------------
+
+The root menu writes a shortcut as it is on the keyboard, "Ctrl+Alt+T"
+instead of "^M1+t"; "ModifierKeyShortLabels" still changes the names of the
+modifiers. An EXEC entry without a SHORTCUT also shows the key that runs the
+same command elsewhere: in CommandKeys, or in another program that lists its
+keys in the _WMAKER_COMMAND_KEYS property of the root window, UTF8_STRING,
+one "command<Tab>key" per line, the key as in "Mod4+Shift+z".
+
+
+wmagnify in a Wayland session
+-----------------------------
+
+wmagnify magnifies the whole screen of a Wayland session, not only the X
+programs, when the compositor offers wlr-screencopy, wlr-layer-shell and
+ext-input-observation.
+
+
 Directional window focus
 ------------------------
 

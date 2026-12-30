@@ -64,6 +64,10 @@
 
 #include "defaults.h"
 
+/* Milliseconds for the panels to reserve their room again after a change of
+ * the monitors. */
+#define FIT_DELAY 1000
+
 #define EVENT_MASK (LeaveWindowMask|EnterWindowMask|PropertyChangeMask\
     |SubstructureNotifyMask|PointerMotionMask \
     |SubstructureRedirectMask|ButtonPressMask|ButtonReleaseMask\
@@ -630,6 +634,7 @@ WScreen *wScreenInit(int screen_number)
 
 	wInitXinerama(scr);
 
+	scr->iconArea = (WArea *) wmalloc(sizeof(WArea) * wXineramaHeads(scr));
 	scr->usableArea = (WArea *) wmalloc(sizeof(WArea) * wXineramaHeads(scr));
 	scr->totalUsableArea = (WArea *) wmalloc(sizeof(WArea) * wXineramaHeads(scr));
 
@@ -639,6 +644,7 @@ WScreen *wScreenInit(int screen_number)
 		scr->usableArea[i].y1 = scr->totalUsableArea[i].y1 = rect.pos.y;
 		scr->usableArea[i].x2 = scr->totalUsableArea[i].x2 = rect.pos.x + rect.size.width;
 		scr->usableArea[i].y2 = scr->totalUsableArea[i].y2 = rect.pos.y + rect.size.height;
+		scr->iconArea[i] = scr->usableArea[i];
 	}
 
 #ifdef USE_RANDR
@@ -669,6 +675,11 @@ WScreen *wScreenInit(int screen_number)
 	if (w_global.xext.xkb.supported)
 		XkbSelectEvents(dpy, XkbUseCoreKbd, XkbNewKeyboardNotifyMask, XkbNewKeyboardNotifyMask);
 #endif				/* KEEP_XKB_LOCK_STATUS */
+
+	/* Keysyms moved to other keycodes (xmodmap), for CommandKeys. Only that
+	 * detail: Xlib selects the others for itself. */
+	if (w_global.xext.xkb.supported)
+		XkbSelectEventDetails(dpy, XkbUseCoreKbd, XkbMapNotify, XkbKeySymsMask, XkbKeySymsMask);
 
 #ifdef USE_RANDR
 	if (w_global.xext.randr.supported)
@@ -735,6 +746,7 @@ WScreen *wScreenInit(int screen_number)
 	abort_no_context:
 		WMFreeArray(scr->fakeGroupLeaders);
 		wfree(scr->totalUsableArea);
+		wfree(scr->iconArea);
 		wfree(scr->usableArea);
 		WMFreeBag(scr->stacking_list);
 		wfree(scr);
@@ -815,12 +827,102 @@ WScreen *wScreenInit(int screen_number)
 	return scr;
 }
 
+/* The windows of the head make room, and the maximized ones follow the area. */
+static void fitWindowsOfHead(WScreen *scr, int head, const WArea *old_area)
+{
+	const Bool changed = memcmp(old_area, &scr->usableArea[head], sizeof(WArea)) != 0;
+	WWindow *wwin;
+
+	for (wwin = scr->focused_window; wwin != NULL; wwin = wwin->prev) {
+		if (wwin->flags.fullscreen || wwin->flags.shaded || wGetHeadForWindow(wwin) != head)
+			continue;
+		if (wwin->flags.maximized)
+			wMaximizeWindow(wwin, wwin->flags.maximized | MAX_KEYBOARD, head);
+		else if (changed && !scr->flags.startup)
+			wWindowKeepInUsableArea(wwin, old_area);
+	}
+}
+
+/* The areas may be new, but not the heads. */
+static void fitWindows(WScreen *scr, Bool all_heads)
+{
+	const int heads = wXineramaHeads(scr);
+	WArea *area;
+	int i;
+
+	for (i = 0; i < heads; i++) {
+		area = i < scr->fittedHeads ? &scr->fittedArea[i] : &scr->usableArea[i];
+		if (all_heads || memcmp(area, &scr->usableArea[i], sizeof(WArea)) != 0)
+			fitWindowsOfHead(scr, i, area);
+	}
+	scr->fittedArea = wrealloc(scr->fittedArea, sizeof(WArea) * heads);
+	scr->fittedHeads = heads;
+	memcpy(scr->fittedArea, scr->usableArea, sizeof(WArea) * heads);
+}
+
+static void fitTimerFired(void *data)
+{
+	WScreen *scr = data;
+
+	scr->fit_timer = NULL;
+	fitWindows(scr, True);
+}
+
+void wScreenMonitorsChanged(WScreen *scr)
+{
+	if (scr->fit_timer)
+		WMDeleteTimerHandler(scr->fit_timer);
+	scr->fit_timer = WMAddTimerHandler(FIT_DELAY, fitTimerFired, scr);
+}
+
+/* Reservations that leave less than half of the head are not believed: a
+ * strut counts from the edge of the screen, and is wrong after that moved. */
+static void dropAbsurdReservations(WArea *area, WMRect rect)
+{
+	if (area->x2 - area->x1 < (int)rect.size.width / 2) {
+		area->x1 = rect.pos.x;
+		area->x2 = rect.pos.x + rect.size.width;
+	}
+	if (area->y2 - area->y1 < (int)rect.size.height / 2) {
+		area->y1 = rect.pos.y;
+		area->y2 = rect.pos.y + rect.size.height;
+	}
+}
+
+static void reserveDock(WScreen *scr, WArea *area, int head)
+{
+	WDock *dock = scr->dock;
+
+	if (!dock || !wPreferences.no_window_over_dock || !wAppIconTouchesHead(dock->icon_array[0], head))
+		return;
+	if (dock->on_right_side)
+		area->x2 = WMIN(area->x2, dock->x_pos - DOCK_EXTRA_SPACE);
+	else
+		area->x1 = WMAX(area->x1, dock->x_pos + wPreferences.icon_size + DOCK_EXTRA_SPACE);
+}
+
+/* The Clip may be anywhere: only at a side of the head does it take a column. */
+static void reserveClip(WScreen *scr, WArea *area, int head)
+{
+	WAppIcon *clip = scr->clip_icon;
+	WMRect rect = wGetRectForHead(scr, head);
+
+	if (!clip || wPreferences.flags.noclip || !wPreferences.no_window_over_dock ||
+	    !wAppIconTouchesHead(clip, head))
+		return;
+	if (clip->x_pos <= rect.pos.x)
+		area->x1 = WMAX(area->x1, clip->x_pos + wPreferences.icon_size);
+	else if (clip->x_pos + wPreferences.icon_size >= rect.pos.x + (int)rect.size.width)
+		area->x2 = WMIN(area->x2, clip->x_pos);
+}
+
 void wScreenUpdateUsableArea(WScreen *scr)
 {
 	/*
 	 * scr->totalUsableArea[] will become the usableArea used for Windowplacement,
-	 * scr->usableArea[] will be used for iconplacement, hence no iconyard nor
-	 * border.
+	 * scr->usableArea[] is what the windows are kept in and what the clients are
+	 * told, and scr->iconArea[] will be used for iconplacement: the icons go
+	 * below the Clip and stay visible there.
 	 */
 
 	WArea area;
@@ -843,7 +945,11 @@ void wScreenUpdateUsableArea(WScreen *scr)
 			scr->totalUsableArea[i].y2 = WMIN(scr->totalUsableArea[i].y2, area.y2);
 		}
 
+		dropAbsurdReservations(&scr->totalUsableArea[i], rect);
+		scr->iconArea[i] = scr->totalUsableArea[i];
+		reserveDock(scr, &scr->totalUsableArea[i], i);
 		scr->usableArea[i] = scr->totalUsableArea[i];
+		reserveClip(scr, &scr->usableArea[i], i);
 
 		if (wPreferences.no_window_over_icons) {
 			if (wPreferences.icon_yard & IY_VERT) {
@@ -858,16 +964,7 @@ void wScreenUpdateUsableArea(WScreen *scr)
 					scr->totalUsableArea[i].y2 -= wPreferences.icon_size;
 			}
 		}
-
-		if (scr->totalUsableArea[i].x2 - scr->totalUsableArea[i].x1 < rect.size.width / 2) {
-			scr->totalUsableArea[i].x1 = rect.pos.x;
-			scr->totalUsableArea[i].x2 = rect.pos.x + rect.size.width;
-		}
-
-		if (scr->totalUsableArea[i].y2 - scr->totalUsableArea[i].y1 < rect.size.height / 2) {
-			scr->totalUsableArea[i].y1 = rect.pos.y;
-			scr->totalUsableArea[i].y2 = rect.pos.y + rect.size.height;
-		}
+		reserveClip(scr, &scr->totalUsableArea[i], i);
 
 		tmp_area = (scr->totalUsableArea[i].x2 - scr->totalUsableArea[i].x1) *
 		    (scr->totalUsableArea[i].y2 - scr->totalUsableArea[i].y1);
@@ -891,6 +988,15 @@ void wScreenUpdateUsableArea(WScreen *scr)
 
 	if (wPreferences.auto_arrange_icons)
 		wArrangeIcons(scr, True);
+
+	/* Tell the clients: _NET_WORKAREA follows the struts (eg. a panel or
+	 * dock that maps after the screen was set up). Programs that center
+	 * themselves in the work area, as installers and dialogs, otherwise
+	 * went under the panel. */
+	wNETWMUpdateWorkarea(scr);
+
+	if (!scr->fit_timer)
+		fitWindows(scr, False);
 }
 
 void wScreenRestoreState(WScreen * scr)

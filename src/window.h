@@ -199,6 +199,10 @@ typedef struct WWindow {
 		int x, y;
 		unsigned int width, height;	/* original geometry of the window */
 	} bfs_geometry;				/* (before fullscreen) */
+	WArea held_area;			/* usable area of its head, before
+						 * fullscreen or shading */
+	int refused_growths;			/* in a row, see wClientConfigure() */
+	time_t refused_growth_time;
 
 	int maximus_x;				/* size after Maximusizing */
 	int maximus_y;
@@ -286,6 +290,7 @@ typedef struct WWindow {
 		unsigned int menu_open_for_me:1;/* window commands menu */
 		unsigned int obscured:1;	/* window is obscured */
 
+		unsigned int modal:1;		/* blocks the window it is transient for */
 		unsigned int net_skip_pager:1;
 		unsigned int net_handle_icon:1;
 		unsigned int net_show_desktop:1;
@@ -342,6 +347,7 @@ WWindow *wWindowCreate(void);
 
 #ifdef USE_XSHAPE
 void wWindowSetShape(WWindow *wwin);
+void wWindowSetInputShape(WWindow *wwin);
 void wWindowClearShape(WWindow *wwin);
 #endif
 
@@ -349,6 +355,8 @@ WWindow *wManageWindow(WScreen *scr, Window window);
 
 void wUnmanageWindow(WWindow *wwin, Bool restore, Bool destroyed);
 
+WWindow *wWindowGetBlocker(WWindow *wwin);
+Bool wWindowBelongsTo(WWindow *wwin, WWindow *owner);
 void wWindowSingleFocus(WWindow *wwin);
 void wWindowFocusPrev(WWindow *wwin, Bool inSameWorkspace);
 void wWindowFocusNext(WWindow *wwin, Bool inSameWorkspace);
@@ -356,6 +364,8 @@ void wWindowFocus(WWindow *wwin, WWindow *owin);
 void wWindowUnfocus(WWindow *wwin);
 
 void wWindowUpdateName(WWindow *wwin, const char *newTitle);
+void wWindowFitUsableArea(WWindow *wwin, const WArea *from, int *x, int *y, int *width, int *height);
+void wWindowKeepInUsableArea(WWindow *wwin, const WArea *from);
 void wWindowConstrainSize(WWindow *wwin, unsigned int *nwidth, unsigned int *nheight);
 void wWindowCropSize(WWindow *wwin, unsigned int maxw, unsigned int maxh,
                      unsigned int *nwidth, unsigned int *nheight);

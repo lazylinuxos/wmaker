@@ -25,6 +25,7 @@
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <stdlib.h>
+#include <string.h>
 #include <stdio.h>
 #include <unistd.h>
 #include <math.h>
@@ -111,7 +112,8 @@ static inline void shade_animate(WWindow *wwin, Bool what)
  *	Changes the window focus to the one passed as argument.
  * If the window to focus is not already focused, it will be brought
  * to the head of the list of windows. Previously focused window is
- * unfocused.
+ * unfocused. A window blocked by a modal dialog gives the focus to
+ * the dialog.
  *
  * Side effects:
  *	Window list may be reordered and the window focus is changed.
@@ -135,6 +137,21 @@ void wSetFocusTo(WScreen *scr, WWindow *wwin)
 		old_scr = scr;
 
 	old_focused = old_scr->focused_window;
+
+	if (wwin) {
+		WWindow *blocker = wWindowGetBlocker(wwin);
+		WWindow *owner = wwin->flags.modal ? wWindowFor(wwin->transient_for) : NULL;
+
+		if (blocker && blocker->flags.mapped) {
+			owner = wwin;
+			wwin = blocker;
+		}
+
+		/* let the dialog of a fullscreen window float on top of it */
+		if (owner && owner->flags.fullscreen
+		    && owner->frame->core->stacking->window_level > wwin->frame->core->stacking->window_level)
+			ChangeStackingLevel(owner->frame->core, wwin->frame->core->stacking->window_level);
+	}
 
 	w_global.timestamp.focus_change = timestamp;
 
@@ -280,6 +297,8 @@ void wSetFocusToDirection(WScreen *scr, int direction)
 			continue;
 		if (!candidate->frame || candidate->frame->workspace != scr->current_workspace)
 			continue;
+		if (wWindowGetBlocker(candidate))
+			continue;
 
 		/* ignore fully covered windows if cannot raised them */
 		if (!wPreferences.circ_raise && wWindowIsFullyCovered(candidate))
@@ -333,6 +352,26 @@ void wSetFocusToDirection(WScreen *scr, int direction)
 	}
 }
 
+/* A shaded or fullscreen window does not follow the usable area of its head:
+ * it does so when it is back, see followUsableArea(). */
+static void holdUsableArea(WWindow *wwin)
+{
+	if (!wwin->flags.shaded && !wwin->flags.fullscreen)
+		wwin->held_area = wwin->screen_ptr->usableArea[wGetHeadForWindow(wwin)];
+}
+
+static void followUsableArea(WWindow *wwin)
+{
+	const int head = wGetHeadForWindow(wwin);
+
+	if (wwin->flags.shaded || wwin->flags.fullscreen)
+		return;
+	if (!wwin->flags.maximized)
+		wWindowKeepInUsableArea(wwin, &wwin->held_area);
+	else if (memcmp(&wwin->held_area, &wwin->screen_ptr->usableArea[head], sizeof(WArea)) != 0)
+		wMaximizeWindow(wwin, wwin->flags.maximized | MAX_KEYBOARD, head);
+}
+
 void wShadeWindow(WWindow *wwin)
 {
 
@@ -343,6 +382,7 @@ void wShadeWindow(WWindow *wwin)
 	shade_animate(wwin, SHADE);
 
 	wwin->flags.skip_next_animation = 0;
+	holdUsableArea(wwin);
 	wwin->flags.shaded = 1;
 	wwin->flags.mapped = 0;
 	/* prevent window withdrawal when getting UnmapNotify */
@@ -388,6 +428,7 @@ void wUnshadeWindow(WWindow *wwin)
 
 	wwin->client.y = wwin->frame_y + wwin->frame->top_width;
 	wWindowSynthConfigureNotify(wwin);
+	followUsableArea(wwin);
 
 	/* if the window is focused, set the focus again as it was disabled during
 	 * shading */
@@ -445,11 +486,18 @@ void update_saved_geometry(WWindow *wwin)
 	    (wwin->flags.maximized & MAX_VERTICAL)))
 		return;
 
-	/* save the co-ordinate in the axis in which we AREN'T maximized */
-	if (wwin->flags.maximized & MAX_HORIZONTAL)
+	/* save the co-ordinate in the axis in which we AREN'T maximized,
+	 * and the size, unless it is half of the screen */
+	if (wwin->flags.maximized & MAX_HORIZONTAL) {
 		save_old_geometry(wwin, SAVE_GEOMETRY_Y);
-	if (wwin->flags.maximized & MAX_VERTICAL)
+		if (!(wwin->flags.maximized & (MAX_TOPHALF | MAX_BOTTOMHALF)))
+			save_old_geometry(wwin, SAVE_GEOMETRY_HEIGHT);
+	}
+	if (wwin->flags.maximized & MAX_VERTICAL) {
 		save_old_geometry(wwin, SAVE_GEOMETRY_X);
+		if (!(wwin->flags.maximized & (MAX_LEFTHALF | MAX_RIGHTHALF)))
+			save_old_geometry(wwin, SAVE_GEOMETRY_WIDTH);
+	}
 }
 
 void wMaximizeWindow(WWindow *wwin, int directions, int head)
@@ -1042,6 +1090,7 @@ void wUnmaximizeWindow(WWindow *wwin)
 	wwin->flags.old_maximized = 0;
 	wWindowConfigure(wwin, x, y, w, h);
 	wWindowSynthConfigureNotify(wwin);
+	wWindowKeepInUsableArea(wwin, NULL);
 
 	WMPostNotificationName(WMNChangedState, wwin, "maximize");
 }
@@ -1067,6 +1116,7 @@ void wFullscreenMonitorsWindow(WWindow *wwin, unsigned long top, unsigned long b
 		return;
 	}
 
+	holdUsableArea(wwin);
 	wwin->flags.fullscreen = True;
 	wWindowConfigureBorders(wwin);
 	ChangeStackingLevel(wwin->frame->core, WMFullscreenLevel);
@@ -1102,6 +1152,7 @@ void wFullscreenWindow(WWindow *wwin)
 	if (wwin->flags.fullscreen)
 		return;
 
+	holdUsableArea(wwin);
 	wwin->flags.fullscreen = True;
 
 	wWindowConfigureBorders(wwin);
@@ -1144,6 +1195,7 @@ void wUnfullscreenWindow(WWindow *wwin)
 			 wwin->bfs_geometry.width, wwin->bfs_geometry.height);
 
 	wWindowConfigureBorders(wwin);
+	followUsableArea(wwin);
 	/*
 	   // seems unnecessary, but also harmless (doesn't generate flicker) -Dan
 	   wFrameWindowPaint(wwin->frame);
@@ -2169,7 +2221,8 @@ void wArrangeIcons(WScreen *scr, Bool arrangeAll)
 		WArea area = wGetUsableAreaForHead(scr, head, NULL, False);
 		WMRect rect;
 
-		if (scr->dock) {
+		/* only the head where the dock is loses the dock column */
+		if (scr->dock && scr->dock->x_pos + isize > area.x1 && scr->dock->x_pos < area.x2) {
 			int offset = wPreferences.icon_size + DOCK_EXTRA_SPACE;
 
 			if (scr->dock->on_right_side)
@@ -2330,6 +2383,8 @@ void wSelectWindow(WWindow *wwin, Bool flag)
 
 void wMakeWindowVisible(WWindow *wwin)
 {
+	Window client_win = wwin->client_win;
+
 	if (wwin->frame->workspace != wwin->screen_ptr->current_workspace)
 		wWorkspaceChange(wwin->screen_ptr, wwin->frame->workspace);
 
@@ -2353,6 +2408,23 @@ void wMakeWindowVisible(WWindow *wwin)
 			wSetFocusTo(wwin->screen_ptr, wwin);
 		wRaiseFrame(wwin->frame->core);
 	}
+
+	/* the window can disappear during the animation that restores it */
+	wwin = wWindowFor(client_win);
+	if (wwin)
+		wShowBlocker(wwin);
+}
+
+/* Bring up the modal dialog the window waits for, if it is not on the screen */
+Bool wShowBlocker(WWindow *wwin)
+{
+	WWindow *blocker = wWindowGetBlocker(wwin);
+
+	if (!blocker || blocker->flags.mapped)
+		return False;
+
+	wMakeWindowVisible(blocker);
+	return True;
 }
 
 void movePointerToWindowCenter(WWindow *wwin)

@@ -28,6 +28,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 #include "WindowMaker.h"
 #include "framewin.h"
@@ -41,7 +42,9 @@
 #include "appicon.h"
 #include "appmenu.h"
 #include "wmspec.h"
+#include "motif.h"
 #include "misc.h"
+#include "xinerama.h"
 
 
 /*
@@ -140,7 +143,30 @@ void wClientGetGravityOffsets(WWindow * wwin, int *ofs_x, int *ofs_y)
 		*ofs_x = 1;
 		*ofs_y = 1;
 		break;
+	default:
+		/* WM_NORMAL_HINTS comes from the client: an unknown gravity is
+		 * treated like StaticGravity instead of leaving the offsets
+		 * uninitialized. */
+		*ofs_x = 0;
+		*ofs_y = 0;
+		break;
 	}
+}
+
+/* A client that answers each refusal by asking again has its way: it would
+ * never end. */
+static Bool mayRefuseGrowth(WWindow *wwin)
+{
+	struct timespec now;
+
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	if (now.tv_sec - wwin->refused_growth_time > 1)
+		wwin->refused_growths = 0;
+	wwin->refused_growth_time = now.tv_sec;
+	if (wwin->refused_growths >= 4)
+		return False;
+	wwin->refused_growths++;
+	return True;
 }
 
 void wClientConfigure(WWindow * wwin, XConfigureRequestEvent * xcre)
@@ -244,6 +270,22 @@ void wClientConfigure(WWindow * wwin, XConfigureRequestEvent * xcre)
 			wwin->flags.maximized &= ~(MAX_VERTICAL | MAX_LEFTHALF | MAX_RIGHTHALF | MAX_MAXIMUS | MAX_CENTRAL);
 
 		wWindowConstrainSize(wwin, (unsigned int *)&nwidth, (unsigned int *)&nheight);
+
+		/* A window that grows on its own stays clear of the panels */
+		if (nwidth > wwin->client.width || nheight > wwin->client.height) {
+			WScreen *scr = wwin->screen_ptr;
+			int x = nx, y = ny, width = nwidth, height = nheight;
+
+			wWindowFitUsableArea(wwin, &scr->usableArea[wGetHeadForWindow(wwin)],
+					     &x, &y, &width, &height);
+			if ((x != nx || y != ny || width != nwidth || height != nheight) &&
+			    mayRefuseGrowth(wwin)) {
+				nx = x;
+				ny = y;
+				nwidth = width;
+				nheight = height;
+			}
+		}
 
 		/* Ignore tiny position adjustments from client ConfigureRequests to prevent
 		 * window jitters (e.g., VirtualBox sending incremental 1-2px corrections). */
@@ -537,6 +579,12 @@ void wClientCheckProperty(WWindow * wwin, XPropertyEvent * event)
 					}
 				}
 				wwin->transient_for = new_owner;
+				if (wwin->frame) {
+					/* raising follows child_of recursively: no cycles */
+					if (owner && wWindowBelongsTo(owner, wwin))
+						owner = NULL;
+					wwin->frame->core->stacking->child_of = owner ? owner->frame->core : NULL;
+				}
 				if (new_owner == None) {
 					if (WFLAGP(wwin, no_miniaturizable)) {
 						wwin->client_flags.no_miniaturizable = 0;
@@ -564,6 +612,12 @@ void wClientCheckProperty(WWindow * wwin, XPropertyEvent * event)
 			if (wwin->frame)
 				wWindowUpdateButtonImages(wwin);
 
+#ifdef USE_MWM_HINTS
+		} else if (wMWMIsHintsAtom(event->atom)) {
+
+			wMWMUpdateClientHints(wwin);
+
+#endif
 		} else if (event->atom == w_global.atom.wm.colormap_windows) {
 
 			GetColormapWindows(wwin);

@@ -69,6 +69,7 @@
 #include "appicon.h"
 #include "superfluous.h"
 #include "rootmenu.h"
+#include "commandkeys.h"
 #include "placement.h"
 #include "misc.h"
 #include "startup.h"
@@ -429,8 +430,12 @@ void wWindowSetupInitialAttributes(WWindow *wwin, int *level, int *workspace)
 			       &wwin->defined_user_flags, False);
 
 	/* Restore decoration if the user has enabled the
-	 * IgnoreDecorationChanges option */
-	if (wwin->user_flags.ignore_decoration_changes) {
+	 * IgnoreDecorationChanges option: only for the window types that are
+	 * decorated (normal windows, dialogs), so that it can be given to all
+	 * windows ("*") without framing docks, menus, splash screens or
+	 * notifications; nor games in borderless fullscreen */
+	if (wwin->user_flags.ignore_decoration_changes && wNETWMHasDecoratedType(wwin) &&
+	    !wNETWMCoversItsHead(wwin)) {
 		WSETUFLAG(wwin, no_titlebar, 0);
 		WSETUFLAG(wwin, no_resizable, 0);
 		WSETUFLAG(wwin, no_miniaturizable, 0);
@@ -586,7 +591,18 @@ static void fixLeaderProperties(WWindow *wwin)
 	for (i = 0; i < 2; i++) {
 		window = leaders[i];
 		if (window) {
-			if (XGetClassHint(dpy, window, classHint) == 0) {
+			Bool named = XGetClassHint(dpy, window, classHint) != 0;
+
+			if (named) {
+				/* GTK 4 leaves WM_CLASS of the leader empty when the
+				 * program names itself after opening the display; the
+				 * balloon shows the instance, the dock matches both. */
+				named = classHint->res_name && classHint->res_name[0] != '\0' &&
+					classHint->res_class && classHint->res_class[0] != '\0';
+				XFree(classHint->res_name);
+				XFree(classHint->res_class);
+			}
+			if (!named) {
 				classHint->res_name = wwin->wm_instance;
 				classHint->res_class = wwin->wm_class;
 				XSetClassHint(dpy, window, classHint);
@@ -661,6 +677,30 @@ static Window createFakeWindowGroupLeader(WScreen *scr, Window win, char *instan
 static int matchIdentifier(const void *item, const void *cdata)
 {
 	return (strcmp(((WFakeGroupLeader *) item)->identifier, (char *)cdata) == 0);
+}
+
+/* Center a transient on its owner, inside the area of the head that is free */
+static void placeTransient(WWindow *owner, int *x, int *y, int width, int height)
+{
+	WScreen *scr = owner->screen_ptr;
+	WMRect rect;
+	WArea area;
+
+	*x = owner->frame_x + (owner->client.width - width) / 2;
+	*y = owner->frame_y + (owner->client.height - height) / 2;
+
+	rect.pos.x = owner->frame_x;
+	rect.pos.y = owner->frame_y;
+	rect.size.width = owner->frame->core->width;
+	rect.size.height = owner->frame->core->height;
+	area = wGetUsableAreaForHead(scr, wGetHeadForRect(scr, rect), NULL, True);
+
+	/* the frame of the transient does not exist yet: the owner's has the same decoration */
+	width += owner->frame->core->width - owner->client.width;
+	height += owner->frame->core->height - owner->client.height;
+
+	*x = WMAX(area.x1, WMIN(*x, area.x2 - width));
+	*y = WMAX(area.y1, WMIN(*y, area.y2 - height));
 }
 
 /*
@@ -833,6 +873,12 @@ WWindow *wManageWindow(WScreen *scr, Window window)
 
 	/* get geometry stuff */
 	wClientGetNormalHints(wwin, &wattribs, True, &x, &y, &width, &height);
+	/* known from now on (set again when placed): the initial attributes
+	 * check whether the window covers its head (wNETWMCoversItsHead) */
+	wwin->client.x = x;
+	wwin->client.y = y;
+	wwin->client.width = width;
+	wwin->client.height = height;
 
 	/* get colormap windows */
 	GetColormapWindows(wwin);
@@ -1062,7 +1108,7 @@ WWindow *wManageWindow(WScreen *scr, Window window)
 		if (w >= 0 && w < scr->workspace_count && !(IS_OMNIPRESENT(wwin))) {
 			workspace = w;
 		} else {
-			if (wPreferences.open_transients_with_parent && transientOwner)
+			if (transientOwner && (wPreferences.open_transients_with_parent || wwin->flags.modal))
 				workspace = transientOwner->frame->workspace;
 			else
 				workspace = scr->current_workspace;
@@ -1082,6 +1128,8 @@ WWindow *wManageWindow(WScreen *scr, Window window)
 	 * to start iconic.  If geometry was saved, restore it. */
 	{
 		Bool dontBring = False;
+		/* The toolkits fill in PPosition with a position nobody asked for */
+		long given_position = USPosition | (transientOwner && wwin->flags.modal ? 0 : PPosition);
 
 		if (win_state && win_state->state->w > 0) {
 			WMRect rect;
@@ -1106,40 +1154,14 @@ WWindow *wManageWindow(WScreen *scr, Window window)
 
 				wScreenBringInside(scr, &x, &y, width, height);
 			}
-		} else if ((wwin->transient_for == None || wPreferences.window_placement != WPM_MANUAL)
+		} else if ((wwin->transient_for == None || transientOwner
+			    || wPreferences.window_placement != WPM_MANUAL)
 			   && !scr->flags.startup
 			   && !wwin->flags.miniaturized
-			   && !wwin->flags.maximized && !(wwin->normal_hints->flags & (USPosition | PPosition))) {
+			   && !wwin->flags.maximized && !(wwin->normal_hints->flags & given_position)) {
 
-			if (transientOwner && transientOwner->flags.mapped) {
-				int offs = WMAX(20, 2 * transientOwner->frame->top_width);
-				WMRect rect;
-				int head;
-
-				x = transientOwner->frame_x +
-					abs(((int)transientOwner->frame->core->width - (int)width) / 2) + offs;
-				y = transientOwner->frame_y +
-					abs(((int)transientOwner->frame->core->height - (int)height) / 3) + offs;
-
-				/* limit transient windows to be inside their parent's head */
-				rect.pos.x = transientOwner->frame_x;
-				rect.pos.y = transientOwner->frame_y;
-				rect.size.width = transientOwner->frame->core->width;
-				rect.size.height = transientOwner->frame->core->height;
-
-				head = wGetHeadForRect(scr, rect);
-				rect = wGetRectForHead(scr, head);
-
-				if (x < rect.pos.x)
-					x = rect.pos.x;
-				else if (x + width > rect.pos.x + rect.size.width)
-					x = rect.pos.x + rect.size.width - width;
-
-				if (y < rect.pos.y)
-					y = rect.pos.y;
-				else if (y + height > rect.pos.y + rect.size.height)
-					y = rect.pos.y + rect.size.height - height;
-
+			if (transientOwner && !transientOwner->flags.miniaturized) {
+				placeTransient(transientOwner, &x, &y, width, height);
 			} else {
 				PlaceWindow(wwin, &x, &y, width, height);
 			}
@@ -1297,7 +1319,20 @@ WWindow *wManageWindow(WScreen *scr, Window window)
 	 * wWindowConfigure() will init the client window's size
 	 * (wwin->client.{width,height}) and all other geometry
 	 * related variables (frame_x,frame_y) */
+	if (!scr->flags.startup) {
+		int fit_width = width, fit_height = height;
+
+		wWindowFitUsableArea(wwin, NULL, &x, &y, &fit_width, &fit_height);
+		width = fit_width;
+		height = fit_height;
+	}
 	wWindowConfigure(wwin, x, y, width, height);
+
+#ifdef USE_XSHAPE
+	/* an input shape set before the window was managed sent no event to us */
+	if (w_global.xext.shape.supported)
+		wWindowSetInputShape(wwin);
+#endif
 
 	/* to make sure the window receives it's new position after reparenting */
 	wWindowSynthConfigureNotify(wwin);
@@ -1795,6 +1830,37 @@ void wWindowUnmap(WWindow *wwin)
 	XUnmapWindow(dpy, wwin->frame->core->window);
 }
 
+/* Whether the window is a transient of the owner, or of one of its transients */
+Bool wWindowBelongsTo(WWindow *wwin, WWindow *owner)
+{
+	int remaining = owner->screen_ptr->window_count;	/* WM_TRANSIENT_FOR can form a cycle */
+
+	while (wwin && wwin->transient_for != owner->client_win && remaining-- > 0)
+		wwin = wWindowFor(wwin->transient_for);
+
+	return wwin && wwin->transient_for == owner->client_win;
+}
+
+/* The modal dialog that has to be answered before the window can be used, or NULL */
+WWindow *wWindowGetBlocker(WWindow *wwin)
+{
+	WWindow *blocker = NULL;
+	WWindow *tmp = wwin->screen_ptr->focused_window;
+
+	while (tmp) {
+		/* windows that belong to each other do not block one another */
+		if (tmp->flags.modal && !WFLAGP(tmp, no_focusable)
+		    && wWindowBelongsTo(tmp, wwin) && !wWindowBelongsTo(wwin, tmp)) {
+			blocker = wwin = tmp;
+			tmp = wwin->screen_ptr->focused_window;
+		} else {
+			tmp = tmp->prev;
+		}
+	}
+
+	return blocker;
+}
+
 void wWindowSingleFocus(WWindow *wwin)
 {
 	WScreen *scr;
@@ -1942,7 +2008,7 @@ void wWindowUpdateName(WWindow *wwin, const char *newTitle)
 		return;
 
 	if (!newTitle)
-		title = DEF_WINDOW_TITLE; /* the hint was removed */
+		title = _(DEF_WINDOW_TITLE); /* the hint was removed; msgid "Untitled" (switchmenu.c) */
 	else
 		title = newTitle;
 
@@ -2197,6 +2263,96 @@ void wWindowSynthConfigureNotify(WWindow *wwin)
 
 /*
  *----------------------------------------------------------------------
+ * wWindowFitUsableArea()
+ *
+ * Changes the geometry (position of the frame, size of the client) so that
+ * the window stays clear of the panels and docks that reserve room (struts)
+ * on its head: moved first, then smaller, down to the client's minimum.
+ *
+ * from: only along the axes where the window is within this area now, or too
+ * large for it, so a window the user moved across its edge stays there. NULL
+ * for both axes. Nothing changes while the struts may be those of the monitors
+ * before: the windows are fitted when fit_timer fires.
+ *----------------------------------------------------------------------
+ */
+void wWindowFitUsableArea(WWindow *wwin, const WArea *from, int *x, int *y, int *width, int *height)
+{
+	WScreen *scr = wwin->screen_ptr;
+	const int level = wwin->frame->core->stacking->window_level;
+	const int border = HAS_BORDER(wwin) ? 2 * scr->frame_border_width : 0;
+	const int bars = wwin->frame->top_width + wwin->frame->bottom_width;
+	WMRect rect, head_rect;
+	WArea area;
+	int head;
+	Bool fit_x = True, fit_y = True;
+	unsigned int new_width, new_height;
+
+	/* A dialog of a panel is at the level of the panel, and is a window like any other */
+	if (scr->fit_timer || wwin->flags.fullscreen || wwin->flags.maximized || wwin->flags.shaded ||
+	    wwin->moveresize.active || (level == WMDockLevel && wwin->transient_for == None) ||
+	    level == WMDesktopLevel || wNETWMReservesArea(wwin))
+		return;
+
+	rect.pos.x = *x;
+	rect.pos.y = *y;
+	rect.size.width = *width + border;
+	rect.size.height = *height + bars + border;
+	head = wGetHeadForRect(scr, rect);
+	head_rect = wGetRectForHead(scr, head);
+	area = scr->usableArea[head];
+
+	/* A game in borderless fullscreen */
+	if (!HAS_TITLEBAR(wwin) && !HAS_BORDER(wwin) &&
+	    rect.size.width >= head_rect.size.width && rect.size.height >= head_rect.size.height)
+		return;
+
+	if (from) {
+		const int frame_width = (int)wwin->frame->core->width + border;
+		const int frame_height = (int)wwin->frame->core->height + border;
+
+		fit_x = frame_width > from->x2 - from->x1 ||
+			(wwin->frame_x >= from->x1 && wwin->frame_x + frame_width <= from->x2);
+		fit_y = frame_height > from->y2 - from->y1 ||
+			(wwin->frame_y >= from->y1 && wwin->frame_y + frame_height <= from->y2);
+	}
+	/* Nothing reserved along the axis: as it always was */
+	if (area.x1 == head_rect.pos.x && area.x2 == head_rect.pos.x + (int)head_rect.size.width)
+		fit_x = False;
+	if (area.y1 == head_rect.pos.y && area.y2 == head_rect.pos.y + (int)head_rect.size.height)
+		fit_y = False;
+
+	new_width = fit_x ? WMIN(*width, area.x2 - area.x1 - border) : *width;
+	new_height = fit_y ? WMIN(*height, area.y2 - area.y1 - border - bars) : *height;
+	if ((int)new_width != *width || (int)new_height != *height) {
+		wWindowConstrainSize(wwin, &new_width, &new_height);
+		*width = new_width;
+		*height = new_height;
+	}
+	if (fit_x)
+		*x = WMAX(area.x1, WMIN(*x, area.x2 - *width - border));
+	if (fit_y)
+		*y = WMAX(area.y1, WMIN(*y, area.y2 - *height - border - bars));
+}
+
+/* Applies wWindowFitUsableArea() to the window where it is. */
+void wWindowKeepInUsableArea(WWindow *wwin, const WArea *from)
+{
+	int x = wwin->frame_x;
+	int y = wwin->frame_y;
+	int width = wwin->client.width;
+	int height = wwin->client.height;
+
+	wWindowFitUsableArea(wwin, from, &x, &y, &width, &height);
+	if (x == wwin->frame_x && y == wwin->frame_y &&
+	    width == wwin->client.width && height == wwin->client.height)
+		return;
+
+	wWindowConfigure(wwin, x, y, width, height);
+	wWindowSynthConfigureNotify(wwin);
+}
+
+/*
+ *----------------------------------------------------------------------
  * wWindowConfigure()
  *
  * req_x, req_y: new requested positions for the frame
@@ -2289,6 +2445,8 @@ void wWindowConfigure(WWindow *wwin, int req_x, int req_y, int req_width, int re
 #ifdef USE_XSHAPE
 	if (w_global.xext.shape.supported && wwin->flags.shaped && resize)
 		wWindowSetShape(wwin);
+	if (w_global.xext.shape.supported && resize)
+		wWindowSetInputShape(wwin);
 #endif
 
 	if (synth_notify)
@@ -2525,6 +2683,8 @@ void wWindowConfigureBorders(WWindow *wwin)
 #ifdef USE_XSHAPE
 		if (w_global.xext.shape.supported && wwin->flags.shaped)
 			wWindowSetShape(wwin);
+		if (w_global.xext.shape.supported)
+			wWindowSetInputShape(wwin);
 #endif
 	}
 }
@@ -2622,6 +2782,25 @@ void wWindowClearShape(WWindow * wwin)
 {
 	XShapeCombineMask(dpy, wwin->frame->core->window, ShapeBounding,
 			  0, wwin->frame->top_width, None, ShapeSet);
+	XFlush(dpy);
+}
+
+/*
+ * The client's input shape goes to the frame of a window without a title
+ * bar and without a resize bar: there the frame is just the client, and a
+ * full-screen window that takes input on parts of it only (an on-screen
+ * keyboard or gamepad) must leave the rest of the screen clickable. With
+ * the frame's default input region, every click over the whole window was
+ * swallowed. A decorated window keeps the default region, so its bars still
+ * take the clicks.
+ */
+void wWindowSetInputShape(WWindow *wwin)
+{
+	if (HAS_TITLEBAR(wwin) || HAS_RESIZEBAR(wwin))
+		XShapeCombineMask(dpy, wwin->frame->core->window, ShapeInput, 0, 0, None, ShapeSet);
+	else
+		XShapeCombineShape(dpy, wwin->frame->core->window, ShapeInput,
+				   0, wwin->frame->top_width, wwin->client_win, ShapeInput, ShapeSet);
 	XFlush(dpy);
 }
 
@@ -2759,6 +2938,7 @@ void wWindowSetKeyGrabs(WWindow * wwin)
 	}
 
 	wRootMenuBindShortcuts(wwin->frame->core->window);
+	wCommandKeysGrab(wwin->frame->core->window);
 }
 
 void wWindowResetMouseGrabs(WWindow * wwin)
@@ -3006,6 +3186,9 @@ static void resizebarMouseDown(WCoreWindow *sender, void *data, XEvent *event)
 	if (event->xbutton.button == Button1)
 		wRaiseFrame(wwin->frame->core);
 
+	if (wShowBlocker(wwin))
+		return;
+
 	if (event->xbutton.window != wwin->frame->resizebar->window) {
 		if (XGrabPointer(dpy, wwin->frame->resizebar->window, True,
 				 ButtonMotionMask | ButtonReleaseMask | ButtonPressMask,
@@ -3189,6 +3372,9 @@ static void titlebarMouseDown(WCoreWindow *sender, void *data, XEvent *event)
 			wSelectWindow(wwin, !wwin->flags.selected);
 			return;
 		}
+		if (wShowBlocker(wwin))
+			return;
+
 		if (event->xbutton.window != wwin->frame->titlebar->window
 		    && XGrabPointer(dpy, wwin->frame->titlebar->window, False,
 				    ButtonMotionMask | ButtonReleaseMask | ButtonPressMask,

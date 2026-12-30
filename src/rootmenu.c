@@ -46,6 +46,7 @@
 #include "main.h"
 #include "dialog.h"
 #include "keybind.h"
+#include "commandkeys.h"
 #include "stacking.h"
 #include "workspace.h"
 #include "defaults.h"
@@ -54,6 +55,7 @@
 #include "shutdown.h"
 #include "xmodifier.h"
 #include "rootmenu.h"
+#include "dock.h"
 #include "startup.h"
 #include "switchmenu.h"
 
@@ -218,6 +220,12 @@ static void refreshCommand(WMenu * menu, WMenuEntry * entry)
 	(void) entry;
 
 	wRefreshDesktop(menu->frame->screen_ptr);
+}
+
+static void resetDockCommand(WMenu * menu, WMenuEntry * entry)
+{
+	(void) entry;
+	wDockResetPosition(menu->frame->screen_ptr);
 }
 
 static void arrangeIconsCommand(WMenu * menu, WMenuEntry * entry)
@@ -921,6 +929,8 @@ static WMenuEntry *addMenuEntry(WMenu *menu, const char *title, const char *shor
 		else {
 			entry = wMenuAddCallback(menu, title, execCommand, wstrconcat("exec ", params));
 			entry->free_cdata = wfree;
+			if (!shortcut)
+				entry->rtext = wCommandKeyLabel(params);
 			shortcutOk = True;
 		}
 	} else if (strcmp(command, "SHEXEC") == 0) {
@@ -961,6 +971,10 @@ static WMenuEntry *addMenuEntry(WMenu *menu, const char *title, const char *shor
 		shortcutOk = True;
 	} else if (strcmp(command, "ARRANGE_ICONS") == 0) {
 		entry = wMenuAddCallback(menu, title, arrangeIconsCommand, NULL);
+
+		shortcutOk = True;
+	} else if (strcmp(command, "RESET_DOCK") == 0) {
+		entry = wMenuAddCallback(menu, title, resetDockCommand, NULL);
 
 		shortcutOk = True;
 	} else if (strcmp(command, "HIDE_OTHERS") == 0) {
@@ -1628,17 +1642,20 @@ void wRootMenuReparse(WScreen *scr)
 {
 	WMenu *menu = NULL;
 	WMPropList *definition;
+	Bool labels_changed;
 
 	definition = w_global.domain.root_menu->dictionary;
 	if (!definition)
 		return;
+
+	labels_changed = wCommandKeyLabelsUpdate(scr);
 
 	scr->flags.root_menu_changed_shortcuts = 0;
 	scr->flags.added_workspace_menu = 0;
 	scr->flags.added_windows_menu = 0;
 
 	if (WMIsPLArray(definition)) {
-		if (!scr->root_menu ||
+		if (!scr->root_menu || labels_changed ||
 		    w_global.domain.root_menu->timestamp > scr->root_menu->timestamp) {
 			menu = configureMenu(scr, definition);
 			if (menu)
@@ -1711,8 +1728,10 @@ void OpenRootMenu(WScreen * scr, int x, int y, int keyboard)
 	   definition = PLGetDomain(domain);
 	 */
 	if (definition) {
+		Bool labels_changed = wCommandKeyLabelsUpdate(scr);
+
 		if (WMIsPLArray(definition)) {
-			if (!scr->root_menu || w_global.domain.root_menu->timestamp > scr->root_menu->timestamp) {
+			if (!scr->root_menu || labels_changed || w_global.domain.root_menu->timestamp > scr->root_menu->timestamp) {
 				menu = configureMenu(scr, definition);
 				if (menu)
 					menu->timestamp = w_global.domain.root_menu->timestamp;

@@ -541,10 +541,10 @@ static void appiconBalloon(WObjDescriptor *object)
 		else
 			display_name = aicon->wm_class;
 
-		len = strlen(aicon->command) + strlen(display_name) + 8;
-
 		if (app_win_cnt > 0)
-			len += 1 + snprintf(NULL, 0, "%u", app_win_cnt);
+			len = snprintf(NULL, 0, "%u %s\n(%s)", app_win_cnt, display_name, aicon->command) + 1;
+		else
+			len = snprintf(NULL, 0, "%s\n(%s)", aicon->wm_instance, aicon->command) + 1;
 
 		tmp = wmalloc(len);
 		if (app_win_cnt > 0)
@@ -655,7 +655,8 @@ void wBalloonHide(WScreen *scr)
 		if (scr->balloon->mapped) {
 			XUnmapWindow(dpy, scr->balloon->window);
 			scr->balloon->mapped = 0;
-		} else if (scr->balloon->timer) {
+		}
+		if (scr->balloon->timer) {
 			WMDeleteTimerHandler(scr->balloon->timer);
 			scr->balloon->timer = NULL;
 		}

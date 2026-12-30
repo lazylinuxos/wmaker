@@ -75,6 +75,7 @@ void wRefreshDesktop(WScreen *scr);
 void wArrangeIcons(WScreen *scr, Bool arrangeAll);
 
 void wMakeWindowVisible(WWindow *wwin);
+Bool wShowBlocker(WWindow *wwin);
 
 void wFullscreenMonitorsWindow(WWindow *wwin, unsigned long top, unsigned long bottom,
 					unsigned long left, unsigned long right);

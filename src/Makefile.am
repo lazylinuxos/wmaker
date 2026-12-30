@@ -11,6 +11,8 @@ wmaker_SOURCES = 	\
 	WindowMaker.h \
 	actions.c \
 	actions.h \
+	appcommand.c \
+	appcommand.h \
 	appicon.c \
 	appicon.h \
 	application.c \
@@ -31,6 +33,8 @@ wmaker_SOURCES = 	\
 	dialog.c \
 	dialog.h \
 	dock.c \
+	dockcontrol.c \
+	dockcontrol.h \
 	dockedapp.c \
 	dockedapp.h \
 	dock.h \
@@ -65,6 +69,8 @@ wmaker_SOURCES = 	\
 	randr.h \
 	resources.c \
 	resources.h \
+	commandkeys.c \
+	commandkeys.h \
 	rootmenu.c \
 	rootmenu.h \
 	screen.c \
@@ -169,6 +175,7 @@ wmaker_LDADD = \
 	@LIBXINERAMA@ \
 	@LIBXKBFILE@ \
 	@XLIBS@ \
+	@FCLIBS@ \
 	@LIBM@ \
 	@INTLIBS@
 

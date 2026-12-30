@@ -135,11 +135,19 @@ typedef struct _WScreen {
 
     WReservedArea *reservedAreas;      /* used to build totalUsableArea */
 
-    WArea *usableArea;		       /* area of the workspace where
-                                        * we can put windows on, as defined
-                                        * by other clients (not us) */
-    WArea *totalUsableArea;	       /* same as above, but including
-                                        * the dock and other stuff */
+    WArea *fittedArea;		       /* the usableArea the windows were fit
+					* into last */
+    int fittedHeads;
+    WMHandlerID *fit_timer;	       /* waits for the struts after a change
+					* of the monitors */
+
+    WArea *iconArea;		       /* area left by the other clients,
+                                        * where the icons are arranged */
+    WArea *usableArea;		       /* same as above, without the columns
+                                        * of the Dock and the Clip: where
+                                        * we can put windows on */
+    WArea *totalUsableArea;	       /* same as above, without the icons
+                                        * and the workspace border */
 
     WMColor *black;
     WMColor *white;
@@ -243,8 +251,12 @@ typedef struct _WScreen {
     struct WMenu *icon_menu;	       /* icon/appicon menu */
     struct WMenu *workspace_submenu;   /* workspace list for window_menu */
 
+    char *dock_state;		       /* as published by wDockControlChanged() */
     struct WDock *dock;		       /* the application dock */
     struct WMenu *dock_pos_menu;       /* Dock position menu */
+    struct WMenu *dock_monitor_menu;   /* Dock monitor menu (rebuilt when opened) */
+    char *dock_monitor;                /* Dock monitor: NULL (whole screen), "primary",
+                                        * a RandR connector name or a head number */
     struct WPixmap *dock_dots;	       /* 3 dots for the Dock */
     Window dock_shadow;		       /* shadow for dock buttons */
     struct WAppIcon *clip_icon;        /* The clip main icon, or the dock's, if they are merged */
@@ -325,6 +337,7 @@ typedef struct _WScreen {
 
     struct {
         unsigned int startup:1;	       /* during window manager startup */
+        unsigned int dock_state_pending:1;	/* wDockControlChanged() */
         unsigned int regenerate_icon_textures:1;
         unsigned int dnd_data_convertion_status:1;
         unsigned int root_menu_changed_shortcuts:1;
@@ -361,6 +374,9 @@ WScreen *wScreenForWindow(Window window);   /* slower than above functions */
 
 void wScreenDestroy(WScreen *scr);
 void wScreenUpdateUsableArea(WScreen *scr);
+
+/* The windows are fit to the new areas once the panels had time to follow. */
+void wScreenMonitorsChanged(WScreen *scr);
 
 void create_logo_image(WScreen *scr);
 #endif

@@ -1972,8 +1972,8 @@ msgid "Icons"
 msgstr "Иконок"
 
 #: ../../WPrefs.app/WindowHandling.c:502
-msgid "The dock"
-msgstr "Дока"
+msgid "Dock and Clip"
+msgstr "Дока и Скрепки"
 
 #: ../../WPrefs.app/Workspace.c:176
 msgid "Workspace Navigation"

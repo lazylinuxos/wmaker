@@ -31,6 +31,7 @@
 #include "icon.h"
 #include "appicon.h"
 #include "dock.h"
+#include "dockcontrol.h"
 #include "dockedapp.h"
 #include "dialog.h"
 #include "misc.h"
@@ -210,6 +211,7 @@ static void panelBtnCallback(WMWidget * self, void *data)
 		updatePasteCommand(panel->editedIcon, text);
 
 		panel->editedIcon->auto_launch = WMGetButtonSelected(panel->autoLaunchBtn);
+		wDockControlChanged(panel->editedIcon->icon->core->screen_ptr);
 
 		panel->editedIcon->lock = WMGetButtonSelected(panel->lockBtn);
 	}

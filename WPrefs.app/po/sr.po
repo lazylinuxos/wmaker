@@ -2472,8 +2472,8 @@ msgid "Icons"
 msgstr "Иконе"
 
 #: ../../WPrefs.app/WindowHandling.c:502
-msgid "The dock"
-msgstr "Док"
+msgid "Dock and Clip"
+msgstr "Док и спајалица"
 
 #: ../../WPrefs.app/WindowHandling.c:510
 msgid "Mod+Wheel"

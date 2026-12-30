@@ -721,6 +721,32 @@ m4_divert_pop([INIT_PREPARE])dnl
 WM_CHECK_LIBPANGO
 
 
+dnl Wayland support
+dnl ===============
+dnl wmagnify shows the whole screen of a Wayland session, not only the X programs
+m4_divert_push([INIT_PREPARE])dnl
+AC_ARG_ENABLE([wayland],
+    [AS_HELP_STRING([--disable-wayland], [disable wmagnify's capture of Wayland screens @<:@default=auto@:>@])],
+    [AS_CASE([$enableval],
+        [yes|no], [],
+        [AC_MSG_ERROR([bad value $enableval for --disable-wayland])] )],
+    [enable_wayland=auto])
+m4_divert_pop([INIT_PREPARE])dnl
+AS_IF([test "x$enable_wayland" != "xno"],
+    [PKG_CHECK_MODULES([WAYLAND], [wayland-client wayland-scanner wayland-protocols wlr-protocols],
+        [enable_wayland=yes
+         AC_DEFINE([USE_WAYLAND], [1], [defined when wmagnify can capture Wayland screens])
+         PKG_CHECK_VAR([WAYLAND_SCANNER], [wayland-scanner], [wayland_scanner])
+         PKG_CHECK_VAR([WAYLAND_PROTOCOLS_DIR], [wayland-protocols], [pkgdatadir])
+         PKG_CHECK_VAR([WLR_PROTOCOLS_DIR], [wlr-protocols], [pkgdatadir])
+         supported_core="$supported_core Wayland"],
+        [AS_IF([test "x$enable_wayland" = "xyes"],
+             [AC_MSG_ERROR([explicit Wayland support requested but not possible -- $WAYLAND_PKG_ERRORS])])
+         enable_wayland=no])])
+AS_IF([test "x$enable_wayland" = "xno"], [unsupported="$unsupported Wayland"])
+AM_CONDITIONAL([USE_WAYLAND], [test "x$enable_wayland" = "xyes"])
+
+
 dnl ==============================================
 dnl         Graphic Format Libraries
 dnl ==============================================

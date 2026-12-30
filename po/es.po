@@ -867,7 +867,7 @@ msgstr ""
 
 #: ../src/main.c:447
 msgid " --version\t\tprint version and exit"
-msgstr " --versión\t\tmostrar versión y salir"
+msgstr " --version\t\tmostrar versión y salir"
 
 #: ../src/main.c:448
 msgid " --help\t\t\tshow this message"
@@ -1832,3 +1832,35 @@ msgstr "Nuevo"
 #: ../src/workspace.c:714
 msgid "Destroy Last"
 msgstr "Destruir el último"
+
+#: ../src/misc.c
+msgid "Left"
+msgstr "Izquierda"
+
+#: ../src/misc.c
+msgid "Right"
+msgstr "Derecha"
+
+#: ../src/misc.c
+msgid "Up"
+msgstr "Arriba"
+
+#: ../src/misc.c
+msgid "Down"
+msgstr "Abajo"
+
+#: ../src/misc.c
+msgid "Wheel up"
+msgstr "Rueda arriba"
+
+#: ../src/misc.c
+msgid "Wheel down"
+msgstr "Rueda abajo"
+
+#: ../src/misc.c
+msgid "Space"
+msgstr "Espacio"
+
+#: ../src/misc.c
+msgid "Mute"
+msgstr "Silencio"

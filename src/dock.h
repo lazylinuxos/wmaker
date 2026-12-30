@@ -91,6 +91,12 @@ WAppIcon *wDockFindIconForWindow(WDock *dock, Window window);
 void wDockDoAutoLaunch(WDock *dock, int workspace);
 void wDockLaunchWithState(WAppIcon *btn, WSavedState *state);
 void wDockSwap(WDock *dock);
+/* Moves the Dock (and its drawers) to the monitor chosen for it, or the
+ * primary monitor when that one is not connected, inside its bounds. */
+void wDockUpdateHead(WScreen *scr);
+/* "Restore Dock position": primary monitor, outer edge, top, in front;
+ * the Dock contents and level are kept. */
+void wDockResetPosition(WScreen *scr);
 void wClipSnapToHead(WDock *clip);
 
 #ifdef USE_DOCK_XDND
@@ -106,6 +112,22 @@ void wDrawerIconPaint(WAppIcon *dicon);
 void wDrawersSaveState(WScreen *scr);
 void wDrawersRestoreState(WScreen *scr);
 int wIsADrawer(WAppIcon *aicon);
+
+/* Docks a new icon at the free slot x,y and launches its command.  */
+WAppIcon *wDockAddApplication(WDock *dock, const char *command, const char *instance,
+			      const char *class, int x, int y);
+/* Puts a docked icon, of this dock or of another, at the free slot x,y. An icon
+ * that goes to the Dock needs a command. */
+void wDockPlaceIcon(WDock *dock, WAppIcon *icon, int x, int y);
+/* Undocks the icon and ends the dockapp in it. Another program goes on, with
+ * its icon in the icon yard. */
+void wDockRemoveIcon(WDock *dock, WAppIcon *icon);
+/* In the two below, `moving` counts as gone, and all_clips asks for a slot that
+ * is free in the clip of each workspace. False if there is no room. */
+Bool wDockFirstFreeSlot(WDock *dock, WAppIcon *moving, Bool all_clips, int *x, int *y);
+/* Frees the slot x,*y: the icon there and the ones right after it move on by
+ * one slot; *y changes if a drawer is there. */
+Bool wDockMakeRoom(WDock *dock, WAppIcon *moving, Bool all_clips, int x, int *y);
 
 void wClipUpdateForWorkspaceChange(WScreen *scr, int workspace);
 

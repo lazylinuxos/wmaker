@@ -33,6 +33,7 @@
 #include "dock.h"
 #include "workspace.h"
 #include "actions.h"
+#include "defaults.h"
 
 #define RANDR_MAX_OUTPUTS     32
 #define RANDR_DEBOUNCE_DELAY  100   /* milliseconds */
@@ -176,8 +177,10 @@ static void wRandR_ApplyToXinerama(WScreen *scr, WRandRState *state)
 
     /* Reallocate per-head usable area arrays if the head count changed */
     if (old_count != count) {
+        wfree(scr->iconArea);
         wfree(scr->usableArea);
         wfree(scr->totalUsableArea);
+        scr->iconArea = wmalloc(sizeof(WArea) * count);
         scr->usableArea = wmalloc(sizeof(WArea) * count);
         scr->totalUsableArea = wmalloc(sizeof(WArea) * count);
     }
@@ -190,6 +193,7 @@ static void wRandR_ApplyToXinerama(WScreen *scr, WRandRState *state)
         scr->usableArea[i].y1 = scr->totalUsableArea[i].y1 = r->pos.y;
         scr->usableArea[i].x2 = scr->totalUsableArea[i].x2 = r->pos.x + r->size.width;
         scr->usableArea[i].y2 = scr->totalUsableArea[i].y2 = r->pos.y + r->size.height;
+        scr->iconArea[i] = scr->usableArea[i];
     }
 }
 
@@ -449,6 +453,8 @@ static void wRandR_Update(WScreen *scr)
 {
     WRandRState *state = (WRandRState *)scr->randr_state;
     XRRScreenResources *sr;
+    WMRect old_screens[RANDR_MAX_OUTPUTS];
+    int old_w, old_h, old_heads;
     int i, j;
 
     /* Assume all outputs removed until server confirms */
@@ -536,14 +542,30 @@ static void wRandR_Update(WScreen *scr)
 
     /* Apply new geometry to the Xinerama head layer */
     i = scr->xine_info.primary_head;
+    old_w = scr->scr_width;
+    old_h = scr->scr_height;
+    old_heads = scr->xine_info.count;
+    if (old_heads > RANDR_MAX_OUTPUTS)
+        old_heads = RANDR_MAX_OUTPUTS;
+    if (scr->xine_info.screens && old_heads > 0)
+        memcpy(old_screens, scr->xine_info.screens, sizeof(WMRect) * old_heads);
+    else
+        old_heads = 0;
     wRandR_ApplyToXinerama(scr, state);
 
-    /* Move the dock if needed */
-    if (scr->dock &&
-        ((scr->xine_info.primary_head != i && wPreferences.keep_dock_on_primary_head) ||
-         scr->dock->x_pos < 0 ||
-         scr->dock->x_pos >= scr->scr_width))
-        wDockSwap(scr->dock);
+    /* A monitor came, went or moved: draw the background again, for the
+     * new size and heads (wmsetbg fills or centers it on each head). */
+    if (old_w != scr->scr_width || old_h != scr->scr_height ||
+        old_heads != scr->xine_info.count ||
+        memcmp(old_screens, scr->xine_info.screens, sizeof(WMRect) * old_heads) != 0)
+        wDefaultsRefreshBackground(scr);
+
+    /* Put the dock back on its monitor: the one the user chose when it is
+     * connected (also after it comes back), else the primary one. The
+     * choice itself is kept (scr->dock_monitor). */
+    (void) i;
+    if (scr->dock)
+        wDockUpdateHead(scr);
 
     /* Snap each workspace clip back onto a visible head if it ended up
      * outside the (now smaller or rearranged) virtual framebuffer */
@@ -559,6 +581,7 @@ static void wRandR_Update(WScreen *scr)
     }
 
     /* Refresh usable areas and EWMH hints */
+    wScreenMonitorsChanged(scr);
     wScreenUpdateUsableArea(scr);
     wNETWMUpdateWorkarea(scr);
 
@@ -578,6 +601,54 @@ static void wRandRDebounceTimerFired(void *data)
 }
 
 /* end of local stuff */
+
+static Bool wRandR_OutputActive(const WRandROutput *o)
+{
+    return o->crtc != None && o->w > 0 && o->h > 0;
+}
+
+int wRandRHeadForOutputName(WScreen *scr, const char *name)
+{
+    WRandRState *state = scr->randr_state;
+    int i, h;
+
+    if (!state || !name || !*name)
+        return -1;
+
+    for (i = 0; i < state->n_outputs; i++) {
+        const WRandROutput *o = &state->outputs[i];
+
+        if (!wRandR_OutputActive(o) || strcmp(o->name, name) != 0)
+            continue;
+        /* heads are deduplicated by origin (mirrors share one head) */
+        for (h = 0; h < wXineramaHeads(scr); h++) {
+            WMRect r = wGetRectForHead(scr, h);
+
+            if (r.pos.x == o->x && r.pos.y == o->y)
+                return h;
+        }
+    }
+    return -1;
+}
+
+const char *wRandROutputNameForHead(WScreen *scr, int head)
+{
+    WRandRState *state = scr->randr_state;
+    WMRect r;
+    int i;
+
+    if (!state || head < 0 || head >= wXineramaHeads(scr))
+        return NULL;
+
+    r = wGetRectForHead(scr, head);
+    for (i = 0; i < state->n_outputs; i++) {
+        const WRandROutput *o = &state->outputs[i];
+
+        if (wRandR_OutputActive(o) && o->x == r.pos.x && o->y == r.pos.y)
+            return o->name;
+    }
+    return NULL;
+}
 
 void wRandRInit(WScreen *scr)
 {

@@ -63,6 +63,7 @@
 #include "misc.h"
 #include "winmenu.h"
 #include "rootmenu.h"
+#include "commandkeys.h"
 
 typedef struct _WDefaultEntry  WDefaultEntry;
 typedef int (WDECallbackConvert) (WScreen *scr, WDefaultEntry *entry, WMPropList *plvalue, void *addr, void **tdata);
@@ -151,6 +152,7 @@ static WDECallbackUpdate updateUsableArea;
 static WDECallbackUpdate setModifierKeyLabels;
 static WDECallbackUpdate setModifierShortKeyLabels;
 static WDECallbackUpdate setHotCornerActions;
+static WDECallbackUpdate setCommandKeys;
 
 static WDECallbackConvert getCursor;
 static WDECallbackUpdate setCursor;
@@ -537,6 +539,8 @@ WDefaultEntry optionList[] = {
 	    &wPreferences.hot_corner_edge, getInt, NULL, NULL, NULL},
 	{"HotCornerActions", "(\"None\", \"None\", \"None\", \"None\")", &wPreferences,
 	    NULL, getPropList, setHotCornerActions, NULL, NULL},
+	{"CommandKeys", "{}", NULL,
+	    NULL, getPropList, setCommandKeys, NULL, NULL},
 	{"WindowListAppIcons", "NO", NULL,
 		&wPreferences.window_list_app_icons, getBool, NULL, NULL, NULL},
 	{"MouseWheelFocus", "NO", NULL,
@@ -633,7 +637,7 @@ WDefaultEntry optionList[] = {
 	    NULL, getPropList, setSwPOptions, NULL, NULL},
 	{"ModifierKeyLabels", "(\"Shift+\", \"Control+\", \"Mod1+\", \"Mod2+\", \"Mod3+\", \"Mod4+\", \"Mod5+\")", &wPreferences,
 	    NULL, getPropList, setModifierKeyLabels, NULL, NULL},
-	{"ModifierKeyShortLabels", "(\"Sh+\", \"^\", \"M1+\", \"M2+\", \"M3+\", \"M4+\", \"M5+\", \"M+\", \"A+\")", &wPreferences,
+	{"ModifierKeyShortLabels", "(\"Shift+\", \"Ctrl+\", \"Alt+\", \"Mod2+\", \"Mod3+\", \"Super+\", \"Mod5+\", \"Meta+\", \"Alt+\")", &wPreferences,
 	    NULL, getPropList, setModifierShortKeyLabels, NULL, NULL},
 	{"FrameBorderWidth", "1", NULL,
 	    NULL, getInt, setFrameBorderWidth, NULL, NULL},
@@ -2175,6 +2179,40 @@ static int getTexture(WScreen * scr, WDefaultEntry * entry, WMPropList * value, 
 		*(WTexture **) addr = texture;
 
 	return True;
+}
+
+/*
+ * The screen changed size or its heads moved (RandR): the background was
+ * drawn for the old geometry, and nothing draws the new area (it stays
+ * black). wmsetbg reads the geometry when it starts, so the helper is
+ * stopped and both background keys are set again, as at startup.
+ */
+void wDefaultsRefreshBackground(WScreen *scr)
+{
+	static const char *const keys[] = { "WorkspaceSpecificBack", "WorkspaceBack" };
+	WMPropList *dict = w_global.domain.wmaker ? w_global.domain.wmaker->dictionary : NULL;
+	unsigned int i, k;
+
+	stop_bg_helper(scr);
+
+	for (k = 0; k < wlengthof(keys); k++) {
+		for (i = 0; i < wlengthof(optionList); i++) {
+			WDefaultEntry *entry = &optionList[i];
+			WMPropList *plvalue = NULL;
+			void *tdata = NULL;
+
+			if (strcmp(entry->key, keys[k]) != 0)
+				continue;
+			if (dict)
+				plvalue = WMGetFromPLDictionary(dict, entry->plkey);
+			if (!plvalue)
+				plvalue = entry->plvalue;
+			if (plvalue && (*entry->convert) (scr, entry, plvalue, entry->addr, &tdata)
+			    && tdata && entry->update)
+				(*entry->update) (scr, entry, tdata, entry->extra_data);
+			break;
+		}
+	}
 }
 
 static int getWSBackground(WScreen * scr, WDefaultEntry * entry, WMPropList * value, void *addr, void **ret)
@@ -3728,6 +3766,26 @@ static int setModifierShortKeyLabels(WScreen * scr, WDefaultEntry * entry, void 
 	}
 
 	WMReleasePropList(array);
+
+	return 0;
+}
+
+static int setCommandKeys(WScreen * scr, WDefaultEntry * entry, void *tdata, void *foo)
+{
+	WWindow *wwin;
+
+	/* Parameter not used, but tell the compiler that it is ok */
+	(void) entry;
+	(void) foo;
+
+	wCommandKeysSet(tdata);
+	WMReleasePropList(tdata);
+
+	for (wwin = scr->focused_window; wwin != NULL; wwin = wwin->prev) {
+		XUngrabKey(dpy, AnyKey, AnyModifier, wwin->frame->core->window);
+		if (!WFLAGP(wwin, no_bind_keys))
+			wWindowSetKeyGrabs(wwin);
+	}
 
 	return 0;
 }

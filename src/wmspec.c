@@ -97,7 +97,7 @@ static Atom net_wm_window_type_combo;
 static Atom net_wm_window_type_dnd;
 static Atom net_wm_window_type_normal;
 static Atom net_wm_state;
-static Atom net_wm_state_modal;	/* XXX: what is this?!? */
+static Atom net_wm_state_modal;
 static Atom net_wm_state_sticky;
 static Atom net_wm_state_maximized_vert;
 static Atom net_wm_state_maximized_horz;
@@ -286,7 +286,7 @@ static void setSupportedHints(WScreen *scr)
 	atom[i++] = net_wm_window_type_normal;
 
 	atom[i++] = net_wm_state;
-	/*    atom[i++] = net_wm_state_modal; *//* XXX: not sure where/when to use it. */
+	atom[i++] = net_wm_state_modal;
 	atom[i++] = net_wm_state_sticky;
 	atom[i++] = net_wm_state_shaded;
 	atom[i++] = net_wm_state_maximized_horz;
@@ -508,13 +508,21 @@ static RImage *findBestIcon(unsigned long *data, unsigned long items)
 
 	/* create a scaled down version of the icon */
 	src_image = makeRImageFromARGBData(icon);
+	/* Big WindowMaker: média de área (suave, com alfa) em vez do vizinho
+	 * mais próximo; uma imagem já do tamanho certo fica como está */
+	if ((int)src_image->width == wanted && (int)src_image->height <= wanted)
+		return src_image;
+	if ((int)src_image->height == wanted && (int)src_image->width <= wanted)
+		return src_image;
 	if (src_image->width > src_image->height) {
 		f = (double)wanted / (double)src_image->width;
-		ret_image = RScaleImage(src_image, wanted, (int)(f * (double)(src_image->height)));
+		ret_image = wIconScaleArea(src_image, wanted, WMAX(1, (int)(f * (double)(src_image->height))));
 	} else {
 		f = (double)wanted / (double)src_image->height;
-		ret_image = RScaleImage(src_image, (int)(f * (double)src_image->width), wanted);
+		ret_image = wIconScaleArea(src_image, WMAX(1, (int)(f * (double)src_image->width)), wanted);
 	}
+	if (!ret_image)
+		return src_image;
 	RReleaseImage(src_image);
 	return ret_image;
 }
@@ -825,6 +833,15 @@ void wNETWMUpdateWorkarea(WScreen *scr)
 	}
 }
 
+Bool wNETWMReservesArea(WWindow *wwin)
+{
+	WReservedArea *area = wwin->screen_ptr->netdata ? wwin->screen_ptr->netdata->strut : NULL;
+
+	while (area && area->window != wwin->client_win)
+		area = area->next;
+	return area != NULL;
+}
+
 Bool wNETWMGetUsableArea(WScreen *scr, int head, WArea *area)
 {
 	WReservedArea *cur;
@@ -1046,6 +1063,8 @@ static void updateStateHint(WWindow *wwin, Bool changedWorkspace, Bool del)
 		if (changedWorkspace || (wPreferences.sticky_icons && !IS_OMNIPRESENT(wwin)))
 			updateWorkspaceHint(wwin, False, False);
 
+		if (wwin->flags.modal)
+			state[i++] = net_wm_state_modal;
 		if (IS_OMNIPRESENT(wwin))
 			state[i++] = net_wm_state_sticky;
 		if (wwin->flags.shaded)
@@ -1227,6 +1246,11 @@ static void doStateAtom(WWindow *wwin, Atom state, int set, Bool init)
 			else
 				wUnshadeWindow(wwin);
 		}
+	} else if (state == net_wm_state_modal) {
+		if (set == _NET_WM_STATE_TOGGLE)
+			set = !wwin->flags.modal;
+
+		wwin->flags.modal = set;
 	} else if (state == net_wm_state_skip_taskbar) {
 		if (set == _NET_WM_STATE_TOGGLE)
 			set = !wwin->client_flags.skip_window_list;
@@ -1365,6 +1389,18 @@ static Bool handleWindowType(WWindow *wwin, Atom type, int *layer)
 		wwin->client_flags.skip_switchpanel = 1;
 		wwin->client_flags.dont_move_off = 1;
 		wwin->flags.net_skip_pager = 1;
+		/*
+		 * A dock or panel that never takes the keyboard (WM_HINTS input =
+		 * False, usually with WM_TAKE_FOCUS, as GTK does for
+		 * gtk_window_set_accept_focus(FALSE)) must not get the focus.
+		 * Otherwise closing the last focused window chose the panel as the
+		 * next focused window; wSetFocusTo() only sent WM_TAKE_FOCUS, the
+		 * panel ignored it and the X focus stayed on None, so every key
+		 * binding of the window manager stopped working until a window was
+		 * clicked. Panels that accept input keep their behaviour.
+		 */
+		if (wwin->wm_hints && (wwin->wm_hints->flags & InputHint) && !wwin->wm_hints->input)
+			wwin->client_flags.no_focusable = 1;
 	} else if (type == net_wm_window_type_toolbar ||
 	           type == net_wm_window_type_menu) {
 		wwin->client_flags.no_resizable = 1;
@@ -1453,9 +1489,12 @@ static Bool handleWindowType(WWindow *wwin, Atom type, int *layer)
 		ret = False;
 	}
 
+	wwin->type = type;
+
 	/* Restore decoration if the user has enabled the
-	 * IgnoreDecorationChanges option */
-	if (WFLAGP(wwin, ignore_decoration_changes)) {
+	 * IgnoreDecorationChanges option (decorated window types only) */
+	if (WFLAGP(wwin, ignore_decoration_changes) && wNETWMHasDecoratedType(wwin) &&
+	    !wNETWMCoversItsHead(wwin)) {
 		wwin->client_flags.no_titlebar = 0;
 		wwin->client_flags.no_resizable = 0;
 		wwin->client_flags.no_miniaturizable = 0;
@@ -1464,7 +1503,6 @@ static Bool handleWindowType(WWindow *wwin, Atom type, int *layer)
 		wwin->client_flags.no_movable = 0;
 	}
 
-	wwin->type = type;
 	*layer = getWindowLayer(wwin);
 
 	return ret;
@@ -1478,6 +1516,39 @@ void wNETWMPositionSplash(WWindow *wwin, int *x, int *y, int width, int height)
 		*x = rect.pos.x + (rect.size.width - width) / 2;
 		*y = rect.pos.y + (rect.size.height - height) / 2;
 	}
+}
+
+/* A window whose decorations come from the application, not from its type:
+ * not a desktop, dock, menu, tooltip, splash... A type wmaker does not know
+ * (Qt puts _KDE_NET_WM_WINDOW_TYPE_OVERRIDE before NORMAL) counts as normal. */
+/*
+ * A game in "borderless fullscreen" (Wine/Proton, SDL): the size of the
+ * head it is on, without decorations and without the fullscreen state.
+ * IgnoreDecorationChanges ("*", Big WindowMaker frames every program) does
+ * not give it a title bar that would push it down.
+ */
+Bool wNETWMCoversItsHead(WWindow *wwin)
+{
+	WMPoint center;
+	WMRect rect;
+
+	center.x = wwin->client.x + wwin->client.width / 2;
+	center.y = wwin->client.y + wwin->client.height / 2;
+	rect = wGetRectForHead(wwin->screen_ptr, wGetHeadForPoint(wwin->screen_ptr, center));
+	return rect.size.width > 0 && rect.size.height > 0 &&
+		wwin->client.width >= rect.size.width && wwin->client.height >= rect.size.height;
+}
+
+Bool wNETWMHasDecoratedType(WWindow *wwin)
+{
+	Atom t = wwin->type;
+
+	return !(t == net_wm_window_type_desktop || t == net_wm_window_type_dock ||
+		 t == net_wm_window_type_toolbar || t == net_wm_window_type_menu ||
+		 t == net_wm_window_type_dropdown_menu || t == net_wm_window_type_popup_menu ||
+		 t == net_wm_window_type_combo || t == net_wm_window_type_tooltip ||
+		 t == net_wm_window_type_notification || t == net_wm_window_type_dnd ||
+		 t == net_wm_window_type_splash);
 }
 
 static void updateWindowType(WWindow *wwin)

@@ -32,6 +32,8 @@
 #include <unistd.h>
 #include <math.h>
 #include <limits.h>
+#include <ctype.h>
+#include <signal.h>
 
 #ifndef PATH_MAX
 #define PATH_MAX DEFAULT_PATH_MAX
@@ -45,6 +47,10 @@
 #include "actions.h"
 #include "stacking.h"
 #include "dock.h"
+#include "dockcontrol.h"
+#ifdef USE_RANDR
+#include "randr.h"
+#endif
 #include "dockedapp.h"
 #include "dialog.h"
 #include "main.h"
@@ -58,6 +64,8 @@
 #include "xinerama.h"
 #include "placement.h"
 #include "misc.h"
+#include "appcommand.h"
+#include "wmspec.h"
 #include "event.h"
 
 /**** Local variables ****/
@@ -81,6 +89,7 @@ static WMPropList *dHost, *dDock, *dClip;
 static WMPropList *dAutoAttractIcons;
 
 static WMPropList *dPosition, *dApplications, *dLowered, *dCollapsed;
+static WMPropList *dMonitor;
 
 static WMPropList *dAutoCollapse, *dAutoRaiseLower, *dOmnipresent;
 
@@ -127,6 +136,12 @@ static int indexOfHole(WDock *drawer, WAppIcon *moving_aicon, int redocking);
 static void drawerConsolidateIcons(WDock *drawer);
 
 static int onScreen(WScreen *scr, int x, int y);
+static void updateDockMonitorMenu(WScreen *scr);
+static Bool dockSideIsOuterEdge(WScreen *scr, WMRect r, Bool right);
+static Bool dockIsVisible(WScreen *scr, WDock *dock);
+static Bool dockBestSide(WScreen *scr, WMRect r, Bool preferred);
+static void dockRaiseOnce(WDock *dock);
+static void moveDock(WDock *dock, int new_x, int new_y);
 
 static void make_keys(void)
 {
@@ -148,6 +163,7 @@ static void make_keys(void)
 	dHost = WMRetainPropList(WMCreatePLString("Host"));
 
 	dPosition = WMCreatePLString("Position");
+	dMonitor = WMCreatePLString("Monitor");
 	dApplications = WMCreatePLString("Applications");
 	dLowered = WMCreatePLString("Lowered");
 	dCollapsed = WMCreatePLString("Collapsed");
@@ -460,24 +476,28 @@ static void omnipresentCallback(WMenu *menu, WMenuEntry *entry)
 	}
 }
 
+static void removeIcon(WDock *dock, WAppIcon *aicon)
+{
+	const Bool keepit = aicon->running && wApplicationOf(aicon->main_window);
+
+	wDockDetach(dock, aicon);
+	if (keepit) {
+		/* XXX: can: aicon->icon == NULL ? */
+		PlaceIcon(dock->screen_ptr, &aicon->x_pos, &aicon->y_pos,
+			wGetHeadForWindow(aicon->icon->owner));
+		XMoveWindow(dpy, aicon->icon->core->window, aicon->x_pos, aicon->y_pos);
+		if (!dock->mapped || dock->collapsed)
+			XMapWindow(dpy, aicon->icon->core->window);
+	}
+}
+
 static void removeIcons(WMArray *icons, WDock *dock)
 {
 	WAppIcon *aicon;
-	int keepit;
 	WMArrayIterator it;
 
-	WM_ITERATE_ARRAY(icons, aicon, it) {
-		keepit = aicon->running && wApplicationOf(aicon->main_window);
-		wDockDetach(dock, aicon);
-		if (keepit) {
-			/* XXX: can: aicon->icon == NULL ? */
-			PlaceIcon(dock->screen_ptr, &aicon->x_pos, &aicon->y_pos,
-				wGetHeadForWindow(aicon->icon->owner));
-			XMoveWindow(dpy, aicon->icon->core->window, aicon->x_pos, aicon->y_pos);
-			if (!dock->mapped || dock->collapsed)
-				XMapWindow(dpy, aicon->icon->core->window);
-		}
-	}
+	WM_ITERATE_ARRAY(icons, aicon, it)
+		removeIcon(dock, aicon);
 	WMFreeArray(icons);
 
 	if (wPreferences.auto_arrange_icons)
@@ -814,25 +834,89 @@ static void unhideHereCallback(WMenu *menu, WMenuEntry *entry)
 	wUnhideApplication(wapp, False, True);
 }
 
+/*
+ * Head chosen for the Dock: scr->dock_monitor names it ("primary", a RandR
+ * connector such as "HDMI-A-0", which stays the same when monitors are
+ * reordered, or a head number). A monitor that is not connected falls back
+ * to the primary one, without forgetting the choice: the Dock goes back
+ * when it is plugged in again. -1 is the classic behaviour, the edges of
+ * the whole screen (or the primary head with KeepDockOnPrimaryHead).
+ */
+static int dockPreferredHead(WScreen *scr)
+{
+	const char *m = scr->dock_monitor;
+	int heads = wXineramaHeads(scr);
+
+	if (m && *m) {
+		if (strcmp(m, "primary") == 0)
+			return scr->xine_info.primary_head;
+		if (isdigit((unsigned char) m[0])) {
+			int n = atoi(m);
+
+			return (n >= 0 && n < heads) ? n : scr->xine_info.primary_head;
+		}
+#ifdef USE_RANDR
+		{
+			int h = wRandRHeadForOutputName(scr, m);
+
+			if (h >= 0)
+				return h;
+		}
+#endif
+		return scr->xine_info.primary_head;
+	}
+	if (wPreferences.keep_dock_on_primary_head)
+		return scr->xine_info.primary_head;
+	return -1;
+}
+
+static WMRect dockAreaRect(WScreen *scr)
+{
+	int head = dockPreferredHead(scr);
+
+	if (head < 0)
+		return wmkrect(0, 0, scr->scr_width, scr->scr_height);
+	return wGetRectForHead(scr, head);
+}
+
+/* Name kept for a head: its connector when RandR knows it, else its number. */
+static char *dockNameForHead(WScreen *scr, int head)
+{
+	char buf[16];
+
+#ifdef USE_RANDR
+	const char *name = wRandROutputNameForHead(scr, head);
+
+	if (name && *name)
+		return wstrdup(name);
+#else
+	(void) scr;
+#endif
+	snprintf(buf, sizeof(buf), "%d", head);
+	return wstrdup(buf);
+}
+
+/* Keeps the whole first icon of the Dock on its head vertically. */
+static int dockClampY(WScreen *scr, int y)
+{
+	WMRect r = dockAreaRect(scr);
+
+	if (y > r.pos.y + (int) r.size.height - ICON_SIZE)
+		y = r.pos.y + (int) r.size.height - ICON_SIZE;
+	if (y < r.pos.y)
+		y = r.pos.y;
+	return y;
+}
+
 static int getDockXPosition(WScreen *scr, Bool on_right_side)
 {
-	int x;
+	WMRect rect = dockAreaRect(scr);
+	int x = rect.pos.x;
 
-	if (wPreferences.keep_dock_on_primary_head) {
-		WMRect rect;
-
-		rect = wGetRectForHead(scr, scr->xine_info.primary_head);
-		x = rect.pos.x;
-		if (on_right_side)
-			x += rect.size.width - ICON_SIZE - DOCK_EXTRA_SPACE;
-		else
-			x += DOCK_EXTRA_SPACE;
-	} else {
-		if (on_right_side)
-			x = scr->scr_width - ICON_SIZE - DOCK_EXTRA_SPACE;
-		else
-			x = DOCK_EXTRA_SPACE;
-	}
+	if (on_right_side)
+		x += rect.size.width - ICON_SIZE - DOCK_EXTRA_SPACE;
+	else
+		x += DOCK_EXTRA_SPACE;
 
 	return x;
 }
@@ -1192,6 +1276,113 @@ static void updateDockPositionMenu(WMenu *menu, WDock *dock)
 	entry->clientdata = dock;
 }
 
+static void setDockMonitorCallback(WMenu *menu, WMenuEntry *entry)
+{
+	WScreen *scr = menu->frame->screen_ptr;
+	const char *name = entry->clientdata;
+
+	if (entry->flags.indicator_on)
+		return;
+	if (scr->dock_monitor)
+		wfree(scr->dock_monitor);
+	scr->dock_monitor = (name && *name) ? wstrdup(name) : NULL;
+
+	/* On the new monitor, the side that is an edge of the whole screen
+	 * when the current one is a seam between two monitors. */
+	if (scr->dock && dockPreferredHead(scr) >= 0) {
+		WMRect r = dockAreaRect(scr);
+		Bool side = dockBestSide(scr, r, scr->dock->on_right_side);
+
+		if (side != scr->dock->on_right_side) {
+			scr->dock->on_right_side = side;
+			wDockSwap(scr->dock);
+		}
+	}
+	wDockUpdateHead(scr);
+	if (scr->dock && !dockIsVisible(scr, scr->dock)) {
+		wDockResetPosition(scr);
+		return;
+	}
+	if (scr->dock)
+		dockRaiseOnce(scr->dock);
+	wScreenUpdateUsableArea(scr);
+	wArrangeIcons(scr, True);
+	/* the choice survives a crash or a forced logout; saved only now that
+	 * the Dock is known to be on a monitor */
+	wScreenSaveState(scr);
+}
+
+static void resetDockPositionCallback(WMenu *menu, WMenuEntry *entry)
+{
+	(void) entry;
+	wDockResetPosition(menu->frame->screen_ptr);
+}
+
+static void addDockMonitorEntry(WMenu *menu, const char *text, const char *value, Bool on)
+{
+	WMenuEntry *entry = wMenuAddCallback(menu, text, setDockMonitorCallback, wstrdup(value ? value : ""));
+
+	entry->free_cdata = wfree;
+	entry->flags.indicator = 1;
+	entry->flags.indicator_type = MI_DIAMOND;
+	entry->flags.indicator_on = on;
+}
+
+/*
+ * Monitors connected now, rebuilt every time the Dock menu opens: hotplug
+ * changes the list. A chosen monitor that is not connected is listed too
+ * (the Dock is on the primary one meanwhile and goes back when it returns).
+ */
+static void updateDockMonitorMenu(WScreen *scr)
+{
+	WMenu *menu = scr->dock_monitor_menu;
+	const char *pref = scr->dock_monitor;
+	Bool found = False;
+	char text[160];
+	int heads = wXineramaHeads(scr);
+	int i;
+
+	if (!menu)
+		return;
+	while (menu->entry_no > 0)
+		wMenuRemoveItem(menu, 0);
+
+	addDockMonitorEntry(menu, _("Primary monitor"), "primary",
+			    (pref && strcmp(pref, "primary") == 0) ||
+			    (!pref && wPreferences.keep_dock_on_primary_head));
+	if (pref && strcmp(pref, "primary") == 0)
+		found = True;
+
+	for (i = 0; i < heads; i++) {
+		WMRect r = wGetRectForHead(scr, i);
+		char *name = dockNameForHead(scr, i);
+		Bool on = pref && strcmp(pref, name) == 0;
+
+		if (isdigit((unsigned char) name[0]))
+			snprintf(text, sizeof(text), _("Monitor %d (%ux%u)"), i + 1, r.size.width, r.size.height);
+		else
+			snprintf(text, sizeof(text), _("Monitor %d: %s (%ux%u)"), i + 1, name, r.size.width, r.size.height);
+		if (i == scr->xine_info.primary_head)
+			strncat(text, " *", sizeof(text) - strlen(text) - 1);
+		addDockMonitorEntry(menu, text, name, on);
+		found |= on;
+		wfree(name);
+	}
+
+	if (pref && !found) {
+		snprintf(text, sizeof(text), _("%s (disconnected)"), pref);
+		addDockMonitorEntry(menu, text, pref, True);
+	}
+
+	if (heads > 1)
+		addDockMonitorEntry(menu, _("Edge of the whole screen"), "",
+				    !pref && !wPreferences.keep_dock_on_primary_head);
+	wMenuAddCallback(menu, _("Restore Dock position"), resetDockPositionCallback, NULL);
+
+	menu->flags.realized = 0;
+	wMenuRealize(menu);
+}
+
 static WMenu *makeDockPositionMenu(WScreen *scr)
 {
 	/* When calling this, the dock is being created, so scr->dock is still not set
@@ -1242,6 +1433,15 @@ static WMenu *dockMenuCreate(WScreen *scr, int type)
 		if (scr->dock_pos_menu == NULL)
 			scr->dock_pos_menu = makeDockPositionMenu(scr);
 		wMenuEntrySetCascade(menu, entry, scr->dock_pos_menu);
+
+		entry = wMenuAddCallback(menu, _("Monitor"), NULL, NULL);
+		if (scr->dock_monitor_menu == NULL) {
+			scr->dock_monitor_menu = wMenuCreate(scr, NULL, False);
+			/* placeholder: the list is rebuilt each time the menu opens */
+			wMenuAddCallback(scr->dock_monitor_menu, _("Primary monitor"), NULL, NULL);
+			wMenuRealize(scr->dock_monitor_menu);
+		}
+		wMenuEntrySetCascade(menu, entry, scr->dock_monitor_menu);
 
 		if (!wPreferences.flags.nodrawer)
 			wMenuAddCallback(menu, _("Add a drawer"), addADrawerCallback, NULL);
@@ -1572,6 +1772,12 @@ static WMPropList *dockSaveState(WDock *dock)
 		value = WMCreatePLString(buffer);
 		WMPutInPLDictionary(dock_state, dPosition, value);
 		WMReleasePropList(value);
+
+		if (dock->screen_ptr->dock_monitor) {
+			value = WMCreatePLString(dock->screen_ptr->dock_monitor);
+			WMPutInPLDictionary(dock_state, dMonitor, value);
+			WMReleasePropList(value);
+		}
 	}
 	WMReleasePropList(list);
 
@@ -1765,6 +1971,27 @@ static WAppIcon *restore_icon_state(WScreen *scr, WMPropList *info, int type, in
 
 #define COMPLAIN(key) wwarning(_("bad value in dock state info:%s"), key)
 
+/*
+ * A Clip saved where there is no screen any more (a monitor gone: it was at
+ * the left of the third monitor, x=6880, and the screen is now one 1920
+ * wide) is pushed to the nearest edge, which is where the Dock is: it sat
+ * on the Dock's first icon and hid it (its menu, dragging the column), and
+ * the next restart saved it there. A Clip on the Dock's first icon goes to
+ * the top of the other side of the Dock's monitor, where it is by default.
+ */
+static void clipAwayFromDock(WScreen *scr, WAppIcon *clip)
+{
+	WDock *dock = scr->dock;
+	WMRect r;
+
+	if (!dock || clip->x_pos + ICON_SIZE <= dock->x_pos || clip->x_pos >= dock->x_pos + ICON_SIZE ||
+	    clip->y_pos + ICON_SIZE <= dock->y_pos || clip->y_pos >= dock->y_pos + ICON_SIZE)
+		return;
+	r = dockAreaRect(scr);
+	clip->x_pos = dock->on_right_side ? r.pos.x : r.pos.x + (int) r.size.width - ICON_SIZE;
+	clip->y_pos = r.pos.y;
+}
+
 WAppIcon *wClipRestoreState(WScreen *scr, WMPropList *clip_state)
 {
 	WAppIcon *icon;
@@ -1791,6 +2018,7 @@ WAppIcon *wClipRestoreState(WScreen *scr, WMPropList *clip_state)
 			/* check position sanity */
 			if (!onScreen(scr, icon->x_pos, icon->y_pos))
 				wScreenKeepInside(scr, &icon->x_pos, &icon->y_pos, ICON_SIZE, ICON_SIZE);
+			clipAwayFromDock(scr, icon);
 		}
 	}
 #ifdef USE_DOCK_XDND
@@ -1823,6 +2051,16 @@ WDock *wDockRestoreState(WScreen *scr, WMPropList *dock_state, int type)
 
 	WMRetainPropList(dock_state);
 
+	/* restore the monitor of the Dock (before its position, which depends on it) */
+	if (type == WM_DOCK) {
+		value = WMGetFromPLDictionary(dock_state, dMonitor);
+		if (value && WMIsPLString(value)) {
+			if (scr->dock_monitor)
+				wfree(scr->dock_monitor);
+			scr->dock_monitor = *WMGetFromPLString(value) ? wstrdup(WMGetFromPLString(value)) : NULL;
+		}
+	}
+
 	/* restore position */
 	value = WMGetFromPLDictionary(dock_state, dPosition);
 	if (value) {
@@ -1852,6 +2090,18 @@ WDock *wDockRestoreState(WScreen *scr, WMPropList *dock_state, int type)
 				right = getDockXPosition(scr, True);
 				midpoint = (left + right) / 2;
 
+				/* the side is decided on the head of the Dock */
+				if (dockPreferredHead(scr) >= 0) {
+					WMRect r = dockAreaRect(scr);
+
+					/* saved outside that head (another monitor, or the
+					 * classic right edge of the whole screen): the side
+					 * the saved position was on, relative to the head */
+					if (dock->x_pos >= r.pos.x + (int) r.size.width)
+						midpoint = INT_MIN;
+					else if (dock->x_pos < r.pos.x)
+						midpoint = INT_MAX;
+				}
 				if (dock->x_pos < midpoint) {
 					dock->x_pos = left;
 					dock->on_right_side = 0;
@@ -1859,6 +2109,7 @@ WDock *wDockRestoreState(WScreen *scr, WMPropList *dock_state, int type)
 					dock->x_pos = right;
 					dock->on_right_side = 1;
 				}
+				dock->y_pos = dockClampY(scr, dock->y_pos);
 			}
 		}
 	}
@@ -2151,6 +2402,60 @@ int wDockReceiveDNDDrop(WScreen *scr, XEvent *event)
 }
 #endif	/* USE_DOCK_XDND */
 
+/*
+ * Big WindowMaker: the command of a running application's icon, as it gets
+ * docked. The application's own command line (WM_COMMAND, which Window
+ * Maker takes from /proc/<pid>/cmdline) often does not launch it again (a
+ * script that renamed itself, relative paths): its .desktop file with
+ * gtk-launch instead, else that command line made launchable. Dockapps keep
+ * theirs. Returns a new string (wfree), or NULL.
+ */
+static char *dockedCommandFor(WAppIcon *icon)
+{
+	WWindow *wwin = icon->icon->owner, *w;
+	char *made, *command = NULL;
+	int pid;
+
+	if (!wwin || wwin->flags.is_dockapp)
+		return NULL;
+	/* The owner may be the group leader, which has no _NET_WM_PID (GTK):
+	 * then a window of the application that has it. */
+	pid = wNETWMGetPidForWindow(wwin->client_win);
+	for (w = wwin->screen_ptr->focused_window; pid <= 0 && w; w = w->prev) {
+		if (w->main_window == wwin->main_window)
+			pid = wNETWMGetPidForWindow(w->client_win);
+	}
+	made = wAppLaunchCommand(icon->wm_instance ? icon->wm_instance : wwin->wm_instance,
+	                         icon->wm_class ? icon->wm_class : wwin->wm_class, pid);
+	if (made) {
+		command = wstrdup(made);
+		free(made);
+	}
+	return command;
+}
+
+/*
+ * Big WindowMaker: whether the application shows a window (mapped,
+ * miniaturized, shaded or hidden: something unhiding brings back). Telegram
+ * or Steam closed to the tray keep running with no window at all: unhiding
+ * them shows nothing.
+ */
+static Bool appHasWindows(WApplication *wapp)
+{
+	WWindow *wwin;
+
+	if (!wapp || !wapp->main_window_desc)
+		return False;
+	for (wwin = wapp->main_window_desc->screen_ptr->focused_window; wwin; wwin = wwin->prev) {
+		if (wwin->main_window != wapp->main_window || wwin->flags.is_dockapp)
+			continue;
+		if (wwin->flags.mapped || wwin->flags.miniaturized || wwin->flags.shaded ||
+		    wwin->flags.hidden)
+			return True;
+	}
+	return False;
+}
+
 Bool wDockAttachIcon(WDock *dock, WAppIcon *icon, int x, int y, Bool update_icon)
 {
 	WWindow *wwin;
@@ -2162,6 +2467,17 @@ Bool wDockAttachIcon(WDock *dock, WAppIcon *icon, int x, int y, Bool update_icon
 
 	if (update_icon)
 		lupdate_icon = True;
+
+	/* A running application's icon, docked: a command that launches it. */
+	if (!icon->docked && icon->icon->owner) {
+		char *made = dockedCommandFor(icon);
+
+		if (made) {
+			if (icon->command)
+				wfree(icon->command);
+			icon->command = made;
+		}
+	}
 
 	if (icon->command == NULL) {
 		/* If icon->owner exists, it means the application is running */
@@ -2228,6 +2544,14 @@ Bool wDockAttachIcon(WDock *dock, WAppIcon *icon, int x, int y, Bool update_icon
 	icon->launching = 0;
 	icon->docked = 1;
 	icon->dock = dock;
+	/*
+	 * A dockapp left in the Dock or in the Clip by the user is meant to
+	 * stay there: stopped, it is just an empty tile at the next login. It
+	 * starts with Window Maker unless the user turns that off in the icon
+	 * settings. Icons attracted by the Clip are temporary and keep it off.
+	 */
+	if (!icon->attracted && icon->icon->owner && icon->icon->owner->flags.is_dockapp)
+		icon->auto_launch = 1;
 	icon->icon->core->descriptor.handle_mousedown = iconMouseDown;
 	icon->icon->core->descriptor.handle_enternotify = clipEnterNotify;
 	icon->icon->core->descriptor.handle_leavenotify = clipLeaveNotify;
@@ -2285,6 +2609,7 @@ void wDockReattachIcon(WDock *dock, WAppIcon *icon, int x, int y)
 
 	icon->x_pos = dock->x_pos + x * ICON_SIZE;
 	icon->y_pos = dock->y_pos + y * ICON_SIZE;
+	wDockControlChanged(dock->screen_ptr);
 }
 
 Bool wDockMoveIconBetweenDocks(WDock *src, WDock *dest, WAppIcon *icon, int x, int y)
@@ -2310,7 +2635,9 @@ Bool wDockMoveIconBetweenDocks(WDock *src, WDock *dest, WAppIcon *icon, int x, i
 		/* If icon->owner exists, it means the application is running */
 		if (icon->icon->owner) {
 			wwin = icon->icon->owner;
-			command = GetCommandForWindow(wwin->client_win);
+			command = dockedCommandFor(icon);
+			if (!command)
+				command = GetCommandForWindow(wwin->client_win);
 		}
 
 		if (command) {
@@ -2405,6 +2732,8 @@ void wDockDetach(WDock *dock, WAppIcon *icon)
 {
 	int index;
 	Bool update_icon = False;
+
+	wDockControlChanged(dock->screen_ptr);
 
 	/* make the settings panel be closed */
 	if (icon->panel)
@@ -3053,6 +3382,137 @@ void wDockSwap(WDock *dock)
 	wScreenUpdateUsableArea(scr);
 }
 
+/* TRUE when no other monitor touches this side of the head: the Dock is
+ * easy to find there (the pointer stops at the edge of the screen), while
+ * on the seam between two monitors windows of the other one and the
+ * pointer go past it. */
+static Bool dockSideIsOuterEdge(WScreen *scr, WMRect r, Bool right)
+{
+	int edge = right ? r.pos.x + (int) r.size.width : r.pos.x;
+	int i;
+
+	for (i = 0; i < wXineramaHeads(scr); i++) {
+		WMRect o = wGetRectForHead(scr, i);
+		int touch = right ? o.pos.x : o.pos.x + (int) o.size.width;
+
+		if (touch == edge && o.pos.y < r.pos.y + (int) r.size.height &&
+		    r.pos.y < o.pos.y + (int) o.size.height)
+			return False;
+	}
+	return True;
+}
+
+/* The Clip sits in that column (its first tile). */
+static Bool dockClipAt(WScreen *scr, int x)
+{
+	return !wPreferences.flags.noclip && scr->clip_icon &&
+		abs(scr->clip_icon->x_pos - x) < ICON_SIZE;
+}
+
+/* Side of the head for the Dock: "preferred" when it is an edge of the
+ * whole screen and free of the Clip, else the other side when that one
+ * is, else any side free of the Clip, else "preferred". */
+static Bool dockBestSide(WScreen *scr, WMRect r, Bool preferred)
+{
+	Bool c[2] = { preferred, !preferred };
+	int i;
+
+	for (i = 0; i < 2; i++) {
+		int x = c[i] ? r.pos.x + (int) r.size.width - ICON_SIZE - DOCK_EXTRA_SPACE : r.pos.x + DOCK_EXTRA_SPACE;
+
+		if (dockSideIsOuterEdge(scr, r, c[i]) && !dockClipAt(scr, x))
+			return c[i];
+	}
+	for (i = 0; i < 2; i++) {
+		int x = c[i] ? r.pos.x + (int) r.size.width - ICON_SIZE - DOCK_EXTRA_SPACE : r.pos.x + DOCK_EXTRA_SPACE;
+
+		if (!dockClipAt(scr, x))
+			return c[i];
+	}
+	return preferred;
+}
+
+/* The first tile of the Dock entirely inside some monitor. */
+static Bool dockIsVisible(WScreen *scr, WDock *dock)
+{
+	int i;
+
+	for (i = 0; i < wXineramaHeads(scr); i++) {
+		WMRect r = wGetRectForHead(scr, i);
+
+		if (dock->x_pos >= r.pos.x && dock->y_pos >= r.pos.y &&
+		    dock->x_pos + ICON_SIZE <= r.pos.x + (int) r.size.width &&
+		    dock->y_pos + ICON_SIZE <= r.pos.y + (int) r.size.height)
+			return True;
+	}
+	return False;
+}
+
+/* Brings the Dock and its drawers in front once, so it is seen where it
+ * went even when it is kept below the windows ("Normal" level). */
+static void dockRaiseOnce(WDock *dock)
+{
+	int i;
+
+	for (i = 0; i < dock->max_icons; i++)
+		if (dock->icon_array[i])
+			wRaiseFrame(dock->icon_array[i]->icon->core);
+}
+
+/*
+ * "Restore Dock position": the primary monitor, on the outer edge of the
+ * screen when it has one (right by default), at the top, in front of the
+ * windows. The applications in the Dock, its drawers and its level are
+ * kept. Also run when the Dock is found outside every monitor.
+ */
+void wDockResetPosition(WScreen *scr)
+{
+	WDock *dock = scr->dock;
+	WMRect r;
+	Bool right;
+
+	if (!dock)
+		return;
+	if (scr->dock_monitor)
+		wfree(scr->dock_monitor);
+	scr->dock_monitor = wstrdup("primary");
+	r = wGetRectForHead(scr, scr->xine_info.primary_head);
+	right = dockBestSide(scr, r, True);
+	if (right != dock->on_right_side) {
+		dock->on_right_side = right;
+		wDockSwap(dock);
+	} else {
+		wDockSwap(dock);	/* x of the primary monitor */
+	}
+	moveDock(dock, dock->x_pos, r.pos.y);
+	dockRaiseOnce(dock);
+	wScreenUpdateUsableArea(scr);
+	wArrangeIcons(scr, True);
+	wScreenSaveState(scr);
+}
+
+void wDockUpdateHead(WScreen *scr)
+{
+	WDock *dock = scr->dock;
+	int x, y;
+
+	if (!dock)
+		return;
+
+	x = getDockXPosition(scr, dock->on_right_side);
+	y = dockClampY(scr, dock->y_pos);
+	if (x == dock->x_pos && y == dock->y_pos)
+		return;
+	if (x != dock->x_pos)
+		wDockSwap(dock);	/* drawers and icons to the new column */
+	if (y != dock->y_pos)
+		moveDock(dock, dock->x_pos, y);
+	if (!dockIsVisible(scr, dock)) {
+		wwarning(_("the Dock was outside every monitor; moving it to the primary one"));
+		wDockResetPosition(scr);
+	}
+}
+
 /* Snap a clip back onto a visible head after a RandR reconfiguration,
  * preserving its relative position within that head */
 void wClipSnapToHead(WDock *clip)
@@ -3154,7 +3614,7 @@ static pid_t execCommand(WAppIcon *btn, const char *command, WSavedState *state)
 				state->workspace = scr->current_workspace;
 		}
 		wWindowAddSavedState(btn->wm_instance, btn->wm_class, cmdline, pid, state);
-		wAddDeathHandler(pid, trackDeadProcess, btn->dock);
+		wAddDeathHandler(pid, trackDeadProcess, scr);
 	} else if (state) {
 		wfree(state);
 	}
@@ -3362,6 +3822,7 @@ void wDockTrackWindowLaunch(WDock *dock, Window window)
 
 void wClipUpdateForWorkspaceChange(WScreen *scr, int workspace)
 {
+	wDockControlChanged(scr);
 	if (!wPreferences.flags.noclip) {
 		scr->clip_icon->dock = scr->workspaces[workspace]->clip;
 		if (scr->current_workspace != workspace) {
@@ -3397,13 +3858,12 @@ void wClipUpdateForWorkspaceChange(WScreen *scr, int workspace)
 	}
 }
 
-static void trackDeadProcess(pid_t pid, unsigned int status, void *cdata)
+static Bool finishDeadLaunch(WDock *dock, pid_t pid, unsigned int status)
 {
-	WDock *dock = cdata;
 	WAppIcon *icon;
 	int i;
 
-	for (i = 0; i < dock->max_icons; i++) {
+	for (i = 0; dock && i < dock->max_icons; i++) {
 		icon = dock->icon_array[i];
 		if (!icon)
 			continue;
@@ -3433,9 +3893,27 @@ static void trackDeadProcess(pid_t pid, unsigned int status, void *cdata)
 
 				wMessageDialog(dock->screen_ptr, _("Error"), msg, _("OK"), NULL, NULL);
 			}
-			break;
+			return True;
 		}
 	}
+	return False;
+}
+
+/* The icon may be in another dock than the one it was launched from. */
+static void trackDeadProcess(pid_t pid, unsigned int status, void *cdata)
+{
+	WScreen *scr = cdata;
+	WDrawerChain *drawer;
+	int i;
+
+	if (finishDeadLaunch(scr->dock, pid, status))
+		return;
+	for (i = 0; i < scr->workspace_count; i++)
+		if (finishDeadLaunch(scr->workspaces[i]->clip, pid, status))
+			return;
+	for (drawer = scr->drawers; drawer; drawer = drawer->next)
+		if (finishDeadLaunch(drawer->adrawer, pid, status))
+			return;
 }
 
 /* This function is called when the dock switches state between
@@ -3503,6 +3981,9 @@ static void openDockMenu(WDock *dock, WAppIcon *aicon, XEvent *event)
 	if (dock->type == WM_DOCK) {
 		/* Dock position menu */
 		updateDockPositionMenu(scr->dock_pos_menu, dock);
+		/* Monitor menu */
+		++index;
+		updateDockMonitorMenu(scr);
 		dock->menu->flags.realized = 0;
 		if (!wPreferences.flags.nodrawer) {
 			/* add a drawer */
@@ -3685,6 +4166,17 @@ static void iconDblClick(WObjDescriptor *desc, XEvent *event)
 
 		assert(wapp != NULL);
 
+		/*
+		 * Big WindowMaker: running with no window (closed to the tray):
+		 * unhiding shows nothing. Its command brings the window back, as
+		 * single-instance applications do when launched again. The icon's
+		 * state stays as it is (the application runs).
+		 */
+		if (btn->command && !btn->launching && !appHasWindows(wapp)) {
+			execCommand(btn, btn->command, NULL);
+			return;
+		}
+
 		unhideHere = (event->xbutton.state & ShiftMask);
 
 		/* go to the last workspace that the user worked on the app */
@@ -3740,6 +4232,7 @@ static void handleDockMove(WDock *dock, WAppIcon *aicon, XEvent *event)
 	int shad_x = x, shad_y = y;
 	XEvent ev;
 	int grabbed = 0, done, previously_on_right, now_on_right, previous_x_pos, i;
+	int head_changed = 0;
 	Pixmap ghost = None;
 	int superfluous = wPreferences.superfluous;	/* we catch it to avoid problems */
 
@@ -3806,7 +4299,40 @@ static void handleDockMove(WDock *dock, WAppIcon *aicon, XEvent *event)
 			case WM_DOCK:
 				x = ev.xmotion.x_root - ofs_x;
 				y = ev.xmotion.y_root - ofs_y;
-				if (previously_on_right)
+				/*
+				 * Several monitors: dragging the Dock into another
+				 * monitor moves it there, to the side of that monitor
+				 * nearest to the pointer, and remembers the monitor.
+				 */
+				if (wXineramaHeads(scr) > 1) {
+					int ph = wGetHeadForPoint(scr, wmkpoint(ev.xmotion.x_root, ev.xmotion.y_root));
+					int dh = dockPreferredHead(scr);
+
+					if (dh < 0)
+						dh = wGetHeadForPoint(scr, wmkpoint(dock->x_pos + ICON_SIZE / 2,
+										    dock->y_pos + ICON_SIZE / 2));
+					if (ph != dh) {
+						WMRect r = wGetRectForHead(scr, ph);
+
+						if (scr->dock_monitor)
+							wfree(scr->dock_monitor);
+						scr->dock_monitor = dockNameForHead(scr, ph);
+						dock->on_right_side = ev.xmotion.x_root >= r.pos.x + (int) r.size.width / 2;
+						wDockSwap(dock);
+						previously_on_right = now_on_right = dock->on_right_side;
+						previous_x_pos = dock->x_pos;
+						head_changed = 1;
+						wArrangeIcons(scr, False);
+					}
+				}
+				if (wXineramaHeads(scr) > 1 && dockPreferredHead(scr) >= 0)
+				{
+					/* several monitors: the half of the monitor under the pointer */
+					WMRect r = dockAreaRect(scr);
+
+					now_on_right = (ev.xmotion.x_root >= r.pos.x + (int) r.size.width / 2);
+				}
+				else if (previously_on_right)
 				{
 					now_on_right = (ev.xmotion.x_root >= previous_x_pos - ICON_SIZE);
 				}
@@ -3822,6 +4348,7 @@ static void handleDockMove(WDock *dock, WAppIcon *aicon, XEvent *event)
 				}
 				// Also perform the vertical move
 				wScreenKeepInside(scr, &x, &y, ICON_SIZE, ICON_SIZE);
+				y = dockClampY(scr, y);
 				moveDock(dock, dock->x_pos, y);
 				if (wPreferences.flags.wrap_appicons_in_dock)
 				{
@@ -3932,6 +4459,15 @@ static void handleDockMove(WDock *dock, WAppIcon *aicon, XEvent *event)
 				XUnmapWindow(dpy, scr->dock_shadow);
 				moveDock(dock, shad_x, shad_y);
 				XResizeWindow(dpy, scr->dock_shadow, ICON_SIZE, ICON_SIZE);
+				wDockControlChanged(scr);
+			}
+			if (head_changed) {
+				/* the icon yards of both monitors changed */
+				wScreenUpdateUsableArea(scr);
+				wArrangeIcons(scr, True);
+				wScreenSaveState(scr);
+			} else if (dock->type == WM_CLIP) {
+				wScreenUpdateUsableArea(scr);
 			}
 			done = 1;
 			break;
@@ -4848,6 +5384,46 @@ static void drawerConsolidateIcons(WDock *drawer)
 
 
 /* similar to wDockRestoreState, but a lot a specific stuff too... */
+/* Is the Dock's slot y_index taken by one of its icons or another drawer? */
+static Bool dockSlotTaken(WScreen *scr, WDock *self, int y_index)
+{
+	WDock *dock = scr->dock;
+	WDrawerChain *dc;
+	int i;
+
+	for (i = 0; i < dock->max_icons; i++) {
+		WAppIcon *aicon = dock->icon_array[i];
+
+		if (aicon && aicon->yindex == y_index)
+			return True;
+	}
+	for (dc = scr->drawers; dc; dc = dc->next) {
+		if (dc->adrawer != self && dc->adrawer->y_pos == dock->y_pos + y_index * ICON_SIZE)
+			return True;
+	}
+	return False;
+}
+
+/*
+ * The slot for a drawer whose saved slot is taken: the Dock keeps one list
+ * of icons per screen height (Applications, Applications1440...) but the
+ * drawers have one position for all, so with another screen height the
+ * drawer landed on a dock-app (wmake-zones, 2026-11-10) and covered it. The
+ * nearest free slot, below first; the saved one if there is none.
+ */
+static int drawerFreeSlot(WScreen *scr, WDock *self, int y_index)
+{
+	int max = scr->dock->max_icons, d;
+
+	for (d = 0; d < max; d++) {
+		if (y_index + d < max && !dockSlotTaken(scr, self, y_index + d))
+			return y_index + d;
+		if (d > 0 && y_index - d >= 1 && !dockSlotTaken(scr, self, y_index - d))
+			return y_index - d;
+	}
+	return y_index;
+}
+
 static WDock * drawerRestoreState(WScreen *scr, WMPropList *drawer_state)
 {
 	WDock *drawer;
@@ -4897,6 +5473,9 @@ static WDock * drawerRestoreState(WScreen *scr, WMPropList *drawer_state)
 			 * G/D/State file (but uses a lower resolution). */
 			y_index = scr->dock->max_icons - 1;
 		}
+		if (y_index < 1)
+			y_index = 1;
+		y_index = drawerFreeSlot(scr, drawer, y_index);
 		y = scr->dock->y_pos + y_index * ICON_SIZE;
 		moveDock(drawer, x, y);
 	}
@@ -5081,4 +5660,193 @@ void wDrawersRestoreState(WScreen *scr)
 		drawerRestoreState(scr, drawer_state);
 		// Note: scr->drawers was updated when the the drawer was created
 	}
+}
+
+/* The next clip to look at after `clip`: only the dock itself, or each one. */
+static WDock *nextClip(WDock *dock, WDock *clip, Bool all_clips)
+{
+	WScreen *scr = dock->screen_ptr;
+	int i = 0;
+
+	if (!all_clips)
+		return clip ? NULL : dock;
+	while (clip && scr->workspaces[i++]->clip != clip)
+		;
+	return i < scr->workspace_count ? scr->workspaces[i]->clip : NULL;
+}
+
+static WAppIcon *iconAtSlot(WDock *dock, int x, int y)
+{
+	WAppIconChain *chain;
+	int i;
+
+	for (i = 0; i < dock->max_icons; i++)
+		if (dock->icon_array[i] && dock->icon_array[i]->xindex == x && dock->icon_array[i]->yindex == y)
+			return dock->icon_array[i];
+	for (chain = dock->type == WM_CLIP ? dock->screen_ptr->global_icons : NULL; chain; chain = chain->next)
+		if (chain->aicon->xindex == x && chain->aicon->yindex == y)
+			return chain->aicon;
+	return NULL;
+}
+
+static Bool slotIsFree(WDock *dock, WAppIcon *moving, Bool all_clips, int x, int y)
+{
+	WDock *clip = NULL;
+	WAppIcon *icon;
+
+	if (dock->type == WM_DOCK && getDrawer(dock->screen_ptr, y))
+		return False;
+	while ((clip = nextClip(dock, clip, all_clips))) {
+		icon = iconAtSlot(clip, x, y);
+		if (icon && icon != moving)
+			return False;
+	}
+	return True;
+}
+
+static Bool slotExists(WDock *dock, int x, int y)
+{
+	return (dock->type != WM_DOCK || y < dock->max_icons) &&
+	       onScreen(dock->screen_ptr, dock->x_pos + x * ICON_SIZE, dock->y_pos + y * ICON_SIZE);
+}
+
+Bool wDockFirstFreeSlot(WDock *dock, WAppIcon *moving, Bool all_clips, int *x, int *y)
+{
+	WScreen *scr = dock->screen_ptr;
+	const int farthest = WMAX(scr->scr_width, scr->scr_height) / ICON_SIZE;
+	int distance;
+
+	if (dock->type == WM_DOCK) {
+		*x = 0;
+		for (*y = 1; slotExists(dock, *x, *y); (*y)++)
+			if (slotIsFree(dock, moving, False, *x, *y))
+				return True;
+		return False;
+	}
+	if (!all_clips)
+		return wDockFindFreeSlot(dock, x, y);
+	for (distance = 1; distance <= farthest; distance++)
+		for (*y = -distance; *y <= distance; (*y)++)
+			for (*x = -distance; *x <= distance; (*x)++)
+				if (WMAX(abs(*x), abs(*y)) == distance && slotExists(dock, *x, *y) &&
+				    slotIsFree(dock, moving, True, *x, *y))
+					return True;
+	return False;
+}
+
+/* The free slot closest to y in this direction, in column x. */
+static Bool findRoom(WDock *dock, WAppIcon *moving, Bool all_clips, int x, int y, int step, int *room)
+{
+	for (; slotExists(dock, x, y) && (x != 0 || y != 0); y += step) {
+		if (slotIsFree(dock, moving, all_clips, x, y)) {
+			*room = y;
+			return True;
+		}
+	}
+	return False;
+}
+
+static void moveIconToSlot(WDock *dock, WAppIcon *icon, int x, int y)
+{
+	wDockReattachIcon(dock, icon, x, y);
+	XMoveWindow(dpy, icon->icon->core->window, icon->x_pos, icon->y_pos);
+}
+
+Bool wDockMakeRoom(WDock *dock, WAppIcon *moving, Bool all_clips, int x, int *y)
+{
+	WDock *clip = NULL;
+	WAppIcon *icon;
+	int room, slot, step = 1;
+
+	while (dock->type == WM_DOCK && getDrawer(dock->screen_ptr, *y))
+		(*y)++;
+	if (!slotExists(dock, x, *y))
+		return False;
+	if (!findRoom(dock, moving, all_clips, x, *y, step, &room)) {
+		step = -1;
+		if (!findRoom(dock, moving, all_clips, x, *y, step, &room))
+			return False;
+	}
+	/* An icon of every workspace moves on in all of them */
+	for (slot = *y; !all_clips && slot != room; slot += step) {
+		icon = iconAtSlot(dock, x, slot);
+		if (icon && icon != moving && icon->omnipresent)
+			return wDockMakeRoom(dock, moving, True, x, y);
+	}
+	for (slot = room; slot != *y; ) {
+		slot -= step;
+		if (slotIsFree(dock, moving, all_clips, x, slot))
+			continue;
+		if (dock->type == WM_DOCK && getDrawer(dock->screen_ptr, slot))
+			continue;
+		while ((clip = nextClip(dock, clip, all_clips))) {
+			icon = iconAtSlot(clip, x, slot);
+			if (icon && icon != moving)
+				moveIconToSlot(icon->dock, icon, x, room);
+		}
+		room = slot;
+	}
+	return True;
+}
+
+void wDockPlaceIcon(WDock *dock, WAppIcon *icon, int x, int y)
+{
+	WDock *from = icon->dock;
+
+	if (from != dock)
+		wDockMoveIconBetweenDocks(from, dock, icon, x, y);
+	if (from != dock && from->type == WM_DRAWER)
+		drawerConsolidateIcons(from);
+	moveIconToSlot(dock, icon, x, y);
+	ChangeStackingLevel(icon->icon->core, dock->lowered ? WMNormalLevel : WMDockLevel);
+	if (dock->type == WM_DOCK || (dock->mapped && !dock->collapsed))
+		XMapWindow(dpy, icon->icon->core->window);
+	else
+		XUnmapWindow(dpy, icon->icon->core->window);
+}
+
+void wDockRemoveIcon(WDock *dock, WAppIcon *icon)
+{
+	WWindow *owner = icon->icon->owner;
+	const pid_t starting = icon->dockapp && icon->launching ? icon->pid : 0;
+
+	if (owner && owner->flags.is_dockapp) {
+		wDockDetach(dock, icon);
+		wClientKill(owner);
+	} else {
+		removeIcon(dock, icon);
+	}
+	/* The process leads a session of its own once execCommand called setsid */
+	if (starting > 0 && kill(-starting, SIGTERM) < 0)
+		kill(starting, SIGTERM);
+	if (dock->type == WM_DRAWER)
+		drawerConsolidateIcons(dock);
+}
+
+WAppIcon *wDockAddApplication(WDock *dock, const char *command, const char *instance,
+			      const char *class, int x, int y)
+{
+	WAppIcon *icon;
+	int index;
+
+	for (index = 1; index < dock->max_icons && dock->icon_array[index]; index++)
+		;
+	if (index >= dock->max_icons)
+		return NULL;
+
+	icon = wAppIconCreateForDock(dock->screen_ptr, command, instance, class, TILE_NORMAL);
+	icon->icon->core->descriptor.handle_mousedown = iconMouseDown;
+	icon->icon->core->descriptor.handle_enternotify = clipEnterNotify;
+	icon->icon->core->descriptor.handle_leavenotify = clipLeaveNotify;
+	icon->icon->core->descriptor.parent_type = WCLASS_DOCK_ICON;
+	icon->icon->core->descriptor.parent = icon;
+	icon->docked = 1;
+	icon->dockapp = 1;
+	icon->dock = dock;
+	dock->icon_array[index] = icon;
+	dock->icon_count++;
+	wDockPlaceIcon(dock, icon, x, y);
+	wAppIconPaint(icon);
+	launchDockedApplication(icon, False);
+	return icon;
 }

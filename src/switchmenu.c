@@ -269,7 +269,8 @@ void UpdateSwitchMenu(WScreen * scr, WWindow * wwin, int action)
 		if (wwin->frame->title)
 			snprintf(title, len, "%s", wwin->frame->title);
 		else
-			snprintf(title, len, "%s", DEF_WINDOW_TITLE);
+			/* DEF_WINDOW_TITLE, as text that xgettext can see. */
+			snprintf(title, len, "%s", _("Untitled"));
 		t = ShrinkString(scr->menu_entry_font, title, MAX_WINDOWLIST_WIDTH);
 
 		if (IS_OMNIPRESENT(wwin))
@@ -323,7 +324,7 @@ void UpdateSwitchMenu(WScreen * scr, WWindow * wwin, int action)
 					if (wwin->frame->title)
 						snprintf(title, MAX_MENU_TEXT_LENGTH, "%s", wwin->frame->title);
 					else
-						snprintf(title, MAX_MENU_TEXT_LENGTH, "%s", DEF_WINDOW_TITLE);
+						snprintf(title, MAX_MENU_TEXT_LENGTH, "%s", _("Untitled"));
 
 					t = ShrinkString(scr->menu_entry_font, title, MAX_WINDOWLIST_WIDTH);
 					entry->text = t;

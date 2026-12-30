@@ -1,8 +1,13 @@
 ## Process this file with automake to produce Makefile.in
 
-AUTOMAKE_OPTIONS = no-dependencies
+AUTOMAKE_OPTIONS = no-dependencies serial-tests
 
 EXTRA_DIST = notest.c
+
+check_PROGRAMS = appcommand_test
+TESTS = appcommand_test
+
+appcommand_test_SOURCES = appcommand_test.c
 
 noinst_PROGRAMS = wtest wm_fsm_test
 

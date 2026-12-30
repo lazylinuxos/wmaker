@@ -43,6 +43,7 @@
 #endif
 
 #include <signal.h>
+#include <math.h>
 #ifdef __FreeBSD__
 #include <sys/signal.h>
 #endif
@@ -304,21 +305,22 @@ static WMArray *GenerateVariants(const char *complete)
 	Bool firstWord = True;
 	WMArray *variants = NULL;
 	char *pos = NULL, *path = NULL, *tmp = NULL, *dir = NULL, *prefix = NULL;
+	const char *sep;
 
 	variants = WMCreateArrayWithDestructor(0, wfree);
 
 	while (*complete == ' ')
 		++complete;
 
-	pos = strrchr(complete, ' ');
-	if (pos != NULL) {
-		complete = pos + 1;
+	sep = strrchr(complete, ' ');
+	if (sep != NULL) {
+		complete = sep + 1;
 		firstWord = False;
 	}
 
-	pos = strrchr(complete, '/');
-	if (pos != NULL) {
-		tmp = wstrndup((char *)complete, pos - complete + 1);
+	sep = strrchr(complete, '/');
+	if (sep != NULL) {
+		tmp = wstrndup(complete, sep - complete + 1);
 		if (*tmp == '~' && *(tmp + 1) == '/' && getenv("HOME")) {
 			dir = wstrdup(getenv("HOME"));
 			dir = wstrappend(dir, tmp + 1);
@@ -326,7 +328,7 @@ static WMArray *GenerateVariants(const char *complete)
 		} else {
 			dir = tmp;
 		}
-		prefix = wstrdup(pos + 1);
+		prefix = wstrdup(sep + 1);
 		ScanFiles(dir, prefix, (unsigned)-1, 0, variants);
 		wfree(dir);
 		wfree(prefix);
@@ -1152,12 +1154,100 @@ typedef struct {
 	WMLabel *versionL;
 	WMLabel *infoL;
 	WMLabel *copyrL;
+	WMFrame *customSepF;     /* Big WindowMaker: credits of the edition, at the end */
+	WMLabel *customTitleL;
+	WMLabel *customNamesL;
 } InfoPanel;
 
 #define COPYRIGHT_TEXT  \
     "Copyright \xc2\xa9 1997-2006 Alfredo K. Kojima\n"\
     "Copyright \xc2\xa9 1998-2006 Dan Pascu\n"\
     "Copyright \xc2\xa9 2013-%hu Window Maker Developers Team"
+
+/*
+ * Big WindowMaker: créditos da edição, no fim do painel, depois de um
+ * divisor. O aviso de copyright do Window Maker (COPYRIGHT_TEXT) continua
+ * no painel, acima deles, como pede a GPL (seção 2c) para programas
+ * interativos: é uma questão de apresentação, não de titularidade.
+ */
+#define BIG_WM_NAME          "Big WindowMaker"
+#define BIG_WM_CUSTOM_TITLE  "Big WindowMaker Custom"
+static const char *const big_wm_custom_authors[] = {
+	"Rafael Ruscher",
+	"Barnab\xc3\xa9 Di Kartola",	/* Barnabé */
+};
+
+/*
+ * Símbolo de copyleft (U+1F12F, o "C" invertido num círculo), desenhado
+ * aqui em vez de vir de uma fonte: quase nenhuma fonte de interface tem
+ * o caractere, e o da fonte de reserva (Noto Sans Symbols) saía pequeno e
+ * fora da linha de base. Cobertura calculada com 4x4 amostras por pixel
+ * (antialiasing), na cor do texto: um anel externo e, dentro, um arco
+ * aberto para a esquerda.
+ */
+static WMPixmap *makeCopyleftPixmap(WScreen *scr, int size, const RColor *color)
+{
+	const int ss = 4;
+	double c = size / 2.0;
+	double ro = size / 2.0 - 0.25;            /* anel externo */
+	double stroke = WMAX(1.0, size / 11.0);
+	double ri = size * 0.25;                   /* arco interno */
+	RImage *img;
+	WMPixmap *pix;
+	int x, y, i, j;
+
+	img = RCreateImage(size, size, True);
+	if (!img)
+		return NULL;
+
+	for (y = 0; y < size; y++) {
+		for (x = 0; x < size; x++) {
+			int hits = 0;
+			unsigned char *p = img->data + 4 * (y * size + x);
+
+			for (j = 0; j < ss; j++) {
+				for (i = 0; i < ss; i++) {
+					double dx = x + (i + 0.5) / ss - c;
+					double dy = y + (j + 0.5) / ss - c;
+					double d = sqrt(dx * dx + dy * dy);
+
+					if (d <= ro && d >= ro - stroke)
+						hits++;
+					else if (fabs(d - ri) <= stroke / 2.0 &&
+						 !(dx < 0 && fabs(dy) < -dx * 1.2))
+						hits++;	/* aberto à esquerda */
+				}
+			}
+			p[0] = color->red;
+			p[1] = color->green;
+			p[2] = color->blue;
+			p[3] = (unsigned char) (255 * hits / (ss * ss));
+		}
+	}
+
+	pix = WMCreatePixmapFromRImage(scr->wmscreen, img, 127);
+	RReleaseImage(img);
+	return pix;
+}
+
+/* Largura, em pixels, da linha mais longa de um texto com várias linhas. */
+static int widestLineWidth(WMFont *font, const char *text)
+{
+	int widest = 0;
+
+	while (*text) {
+		size_t len = strcspn(text, "\n");
+		int w = WMWidthOfString(font, text, len);
+
+		if (w > widest)
+			widest = w;
+		text += len;
+		if (*text == '\n')
+			text++;
+	}
+
+	return widest;
+}
 
 static InfoPanel *infoPanel = NULL;
 
@@ -1278,9 +1368,14 @@ void wShowInfoPanel(WScreen *scr)
 #if defined(HAVE_MALLOC_H) && defined(HAVE_MALLINFO2) && defined(DEBUG)
 	pwidth = WMScaleX(432);
 #else
-	pwidth = WMScaleX(392);
+	/*
+	 * Big WindowMaker: 392x270 no upstream. Mais largo para "Big WindowMaker",
+	 * o subtítulo e as linhas de informação (traduzidas) caberem sem corte;
+	 * mais alto para a linha de copyleft acima dos copyrights.
+	 */
+	pwidth = WMScaleX(432);
 #endif
-	pheight = WMScaleY(270);
+	pheight = WMScaleY(296);
 	WMResizeWidget(panel->win, pwidth, pheight);
 
 	logo = WMCreateApplicationIconBlendedPixmap(scr->wmscreen, (RColor *) NULL);
@@ -1298,7 +1393,7 @@ void wShowInfoPanel(WScreen *scr)
 
 	sepHeight = WMScaleY(3);
 	panel->name1L = WMCreateLabel(panel->win);
-	WMResizeWidget(panel->name1L, WMScaleX(240), WMScaleY(30) + WMScaleY(2));
+	WMResizeWidget(panel->name1L, WMScaleX(280), WMScaleY(30) + WMScaleY(2));
 	WMMoveWidget(panel->name1L, WMScaleX(100), WMScaleY(30) - WMScaleY(2) - sepHeight);
 
 	snprintf(buffer,
@@ -1306,7 +1401,7 @@ void wShowInfoPanel(WScreen *scr)
 		"Lucida Sans,Comic Sans MS,URW Gothic L,Trebuchet MS:italic:pixelsize=%d:antialias=true",
 		WMScaleY(24));
 	font = WMCreateFont(scr->wmscreen, buffer);
-	strbuf = "Window Maker";
+	strbuf = BIG_WM_NAME;
 	if (font) {
 		width = WMWidthOfString(font, strbuf, strlen(strbuf));
 		WMSetLabelFont(panel->name1L, font);
@@ -1317,12 +1412,12 @@ void wShowInfoPanel(WScreen *scr)
 
 	panel->lineF = WMCreateFrame(panel->win);
 	WMResizeWidget(panel->lineF, width, sepHeight);
-	WMMoveWidget(panel->lineF, WMScaleX(100) + (WMScaleX(240) - width) / 2, WMScaleY(60) - sepHeight);
+	WMMoveWidget(panel->lineF, WMScaleX(100) + (WMScaleX(280) - width) / 2, WMScaleY(60) - sepHeight);
 	WMSetFrameRelief(panel->lineF, WRSimple);
 	WMSetWidgetBackgroundColor(panel->lineF, scr->black);
 
 	panel->name2L = WMCreateLabel(panel->win);
-	WMResizeWidget(panel->name2L, WMScaleX(240), WMScaleY(24));
+	WMResizeWidget(panel->name2L, WMScaleX(280), WMScaleY(24));
 	WMMoveWidget(panel->name2L, WMScaleX(100), WMScaleY(60));
 	snprintf(buffer, sizeof(buffer), "URW Gothic L,Nimbus Sans L:pixelsize=%d:antialias=true", WMScaleY(16));
 	font = WMCreateFont(scr->wmscreen, buffer);
@@ -1332,19 +1427,19 @@ void wShowInfoPanel(WScreen *scr)
 		font = NULL;
 	}
 	WMSetLabelTextAlignment(panel->name2L, WACenter);
-	WMSetLabelText(panel->name2L, _("Window Manager for X"));
+	WMSetLabelText(panel->name2L, _("Based on BigLinux"));
 
 	snprintf(buffer, sizeof(buffer), _("Version %s"), VERSION);
 	panel->versionL = WMCreateLabel(panel->win);
-	WMResizeWidget(panel->versionL, WMScaleX(310), WMScaleY(16));
+	WMResizeWidget(panel->versionL, WMScaleX(350), WMScaleY(16));
 	WMMoveWidget(panel->versionL, WMScaleX(30), WMScaleY(95));
 	WMSetLabelTextAlignment(panel->versionL, WARight);
 	WMSetLabelText(panel->versionL, buffer);
 	WMSetLabelWraps(panel->versionL, False);
 
 	panel->copyrL = WMCreateLabel(panel->win);
-	WMResizeWidget(panel->copyrL, WMScaleX(360), WMScaleY(60));
-	WMMoveWidget(panel->copyrL, WMScaleX(15), WMScaleY(215));
+	WMResizeWidget(panel->copyrL, WMScaleX(402), WMScaleY(50));
+	WMMoveWidget(panel->copyrL, WMScaleX(15), WMScaleY(222));
 	WMSetLabelTextAlignment(panel->copyrL, WALeft);
 
 	snprintf(buffer, sizeof(buffer), COPYRIGHT_TEXT, current_year);
@@ -1473,17 +1568,119 @@ void wShowInfoPanel(WScreen *scr)
 #if defined(HAVE_MALLOC_H) && defined(HAVE_MALLINFO2) && defined(DEBUG)
 	WMResizeWidget(panel->infoL, WMScaleX(430), WMScaleY(105));
 #else
-	WMResizeWidget(panel->infoL, WMScaleX(370), WMScaleY(105));
+	WMResizeWidget(panel->infoL, WMScaleX(402), WMScaleY(105));
 #endif
 	WMMoveWidget(panel->infoL, WMScaleX(15), WMScaleY(115));
 	WMSetLabelText(panel->infoL, strbuf);
 	font = WMSystemFontOfSize(scr->wmscreen, WMScaleY(11));
 	if (font) {
+		/*
+		 * Big WindowMaker: a lista de formatos de imagem e as traduções
+		 * podem passar da largura do painel (o WMLabel corta, não quebra a
+		 * linha). Alarga o painel o quanto for preciso; 8 = margens do label.
+		 */
+		int needed = widestLineWidth(font, strbuf) + 8;
+
+		if (needed > (int) WMWidgetWidth(panel->infoL)) {
+			WMResizeWidget(panel->infoL, needed, WMScaleY(105));
+			pwidth = needed + 2 * WMScaleX(15);
+			WMResizeWidget(panel->win, pwidth, pheight);
+		}
 		WMSetLabelFont(panel->infoL, font);
 		WMReleaseFont(font);
 		font = NULL;
 	}
 	wfree(strbuf);
+
+	/*
+	 * Big WindowMaker: créditos da edição no fim, depois de um divisor
+	 * entalhado (o mesmo relevo dos grupos do WPrefs): o título em negrito
+	 * e uma linha "Copyleft (símbolo) Nome" por autor, alinhados à esquerda
+	 * na margem do aviso de copyright acima. Montados aqui, depois da linha
+	 * de informações, porque ela pode ter alargado o painel.
+	 */
+	{
+		int y = WMScaleY(282);
+		int names_h = WMScaleY(16) * (int) wlengthof(big_wm_custom_authors);
+		size_t i;
+
+		panel->customSepF = WMCreateFrame(panel->win);
+		WMResizeWidget(panel->customSepF, pwidth - 2 * WMScaleX(15), 2);
+		WMMoveWidget(panel->customSepF, WMScaleX(15), y);
+		WMSetFrameRelief(panel->customSepF, WRGroove);
+		y += WMScaleY(8);
+
+		panel->customTitleL = WMCreateLabel(panel->win);
+		WMResizeWidget(panel->customTitleL, pwidth - 2 * WMScaleX(15), WMScaleY(18));
+		WMMoveWidget(panel->customTitleL, WMScaleX(15), y);
+		WMSetLabelTextAlignment(panel->customTitleL, WALeft);
+		WMSetLabelWraps(panel->customTitleL, False);
+		WMSetLabelText(panel->customTitleL, BIG_WM_CUSTOM_TITLE);
+		font = WMBoldSystemFontOfSize(scr->wmscreen, WMScaleY(12));
+		if (font) {
+			WMSetLabelFont(panel->customTitleL, font);
+			WMReleaseFont(font);
+			font = NULL;
+		}
+		y += WMScaleY(20);
+
+		font = WMSystemFontOfSize(scr->wmscreen, WMScaleY(11));
+		for (i = 0; font && i < wlengthof(big_wm_custom_authors); i++) {
+			static const char copyleft[] = "Copyleft";
+			const char *who = big_wm_custom_authors[i];
+			int sym = WMFontHeight(font) - WMScaleY(3);
+			int gap = WMAX(4, WMWidthOfString(font, " ", 1));
+			int cw = WMWidthOfString(font, copyleft, strlen(copyleft));
+			int nw = WMWidthOfString(font, who, strlen(who));
+			int ly = y + i * WMScaleY(16);
+			int x = WMScaleX(15);
+			RColor black = { 0, 0, 0, 255 };
+			WMPixmap *pix = makeCopyleftPixmap(scr, sym, &black);
+			WMLabel *word = WMCreateLabel(panel->win);
+			WMLabel *mark = WMCreateLabel(panel->win);
+			WMLabel *label = WMCreateLabel(panel->win);
+
+			/*
+			 * "Copyleft", o símbolo e o nome, com um espaço entre eles. O
+			 * texto de um WMLabel começa 4 pixels para dentro e ocupa a
+			 * largura menos 8 (W_PaintTextAndImage): "Copyleft" fica na
+			 * coluna do aviso de copyright acima.
+			 */
+			WMResizeWidget(word, cw + 8, WMScaleY(16));
+			WMMoveWidget(word, x, ly);
+			WMSetLabelFont(word, font);
+			WMSetLabelTextAlignment(word, WALeft);
+			WMSetLabelWraps(word, False);
+			WMSetLabelText(word, copyleft);
+			x += 4 + cw + gap;
+
+			WMResizeWidget(mark, sym, WMScaleY(16));
+			WMMoveWidget(mark, x, ly);
+			if (pix) {
+				WMSetLabelImage(mark, pix);
+				WMSetLabelImagePosition(mark, WIPImageOnly);
+				WMReleasePixmap(pix);
+			}
+			x += sym + gap - 4;
+
+			WMResizeWidget(label, WMIN(nw + 8, pwidth - WMScaleX(15) - x), WMScaleY(16));
+			WMMoveWidget(label, x, ly);
+			WMSetLabelFont(label, font);
+			WMSetLabelTextAlignment(label, WALeft);
+			WMSetLabelWraps(label, False);
+			WMSetLabelText(label, who);
+			if (i == 0)
+				panel->customNamesL = label;
+		}
+		if (font) {
+			WMReleaseFont(font);
+			font = NULL;
+		}
+		y += names_h + WMScaleY(12);
+
+		pheight = y;
+		WMResizeWidget(panel->win, pwidth, pheight);
+	}
 
 	WMRealizeWidget(panel->win);
 	WMMapSubwidgets(panel->win);

@@ -18,10 +18,12 @@ POTFILES  = \
 	$(top_srcdir)/src/balloon.c \
 	$(top_srcdir)/src/client.c \
 	$(top_srcdir)/src/colormap.c \
+	$(top_srcdir)/src/commandkeys.c \
 	$(top_srcdir)/src/cycling.c \
 	$(top_srcdir)/src/defaults.c \
 	$(top_srcdir)/src/dialog.c \
 	$(top_srcdir)/src/dock.c \
+	$(top_srcdir)/src/dockcontrol.c \
 	$(top_srcdir)/src/dockedapp.c \
 	$(top_srcdir)/src/event.c \
 	$(top_srcdir)/src/framewin.c \

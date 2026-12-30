@@ -2322,6 +2322,7 @@ void wMouseResizeWindow(WWindow * wwin, XEvent * ev)
 
 				wWindowConfigure(wwin, fx, fy, fw, fh - vert_border);
 				wWindowSynthConfigureNotify(wwin);
+				update_saved_geometry(wwin);
 			}
 			if (wwin->moveresize.active) {
 				XUngrabPointer(dpy, CurrentTime);

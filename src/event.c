@@ -62,12 +62,14 @@
 #include "defaults.h"
 #include "workspace.h"
 #include "dock.h"
+#include "dockcontrol.h"
 #include "framewin.h"
 #include "properties.h"
 #include "balloon.h"
 #include "xinerama.h"
 #include "wmspec.h"
 #include "rootmenu.h"
+#include "commandkeys.h"
 #include "colormap.h"
 #include "screen.h"
 #include "shutdown.h"
@@ -206,6 +208,10 @@ void DispatchEvent(XEvent * event)
 
 	case KeyPress:
 		handleKeyPress(event);
+		break;
+
+	case KeyRelease:
+		wCommandKeysHandle(wScreenForRootWindow(event->xkey.root), &event->xkey, 0);
 		break;
 
 	case MotionNotify:
@@ -597,10 +603,16 @@ static void handleExtensions(XEvent * event)
 			int j;
 			WScreen *scr;
 
+			/* before wReadKeybindings(), that grabs the keys again */
+			wCommandKeysUpdateKeycodes();
 			for (j = 0; j < w_global.screen_count; j++) {
 				scr = wScreenWithNumber(j);
 				wReadKeybindings(scr, w_global.domain.wmaker->dictionary);
 			}
+		} else if (xkb_type == XkbMapNotify) {
+			/* xmodmap: only CommandKeys follow it, the shortcuts keep their keycodes */
+			if (xkbevent->map.changed & XkbKeySymsMask)
+				wCommandKeysKeymapChanged();
 		}
 #ifdef KEEP_XKB_LOCK_STATUS
 		else {
@@ -888,7 +900,20 @@ static void handleButtonPress(XEvent * event)
 	}
 
 	if (desc->parent_type == WCLASS_WINDOW) {
+		WWindow *wwin = desc->parent;
+
 		XSync(dpy, 0);
+
+		/* a blocked window would ignore the click: it calls the dialog instead */
+		if (event->xbutton.window == wwin->client_win && !(event->xbutton.state & MOD_MASK)
+		    && (event->xbutton.button < Button4 || event->xbutton.button > Button7)
+		    && wWindowGetBlocker(wwin)) {
+			XAllowEvents(dpy, AsyncPointer, CurrentTime);
+			XSync(dpy, 0);
+			CloseWindowMenu(scr);
+			wMakeWindowVisible(wwin);
+			return;
+		}
 
 		if (event->xbutton.state & ( MOD_MASK | ControlMask )) {
 			XAllowEvents(dpy, AsyncPointer, CurrentTime);
@@ -1063,12 +1088,21 @@ static void handleClientMessage(XEvent * event)
 		if (strncmp(command, "Reconfigure", sizeof("Reconfigure")) == 0) {
 			wwarning(_("Got Reconfigure command"));
 			wDefaultsCheckDomains(NULL);
+		} else if (strncmp(command, "ResetDock", sizeof("ResetDock")) == 0) {
+			/* big-wm-dock-reset: the Dock back to a visible place when its
+			 * own menu cannot be reached */
+			WScreen *cscr = wScreenForRootWindow(event->xclient.window);
+
+			if (cscr)
+				wDockResetPosition(cscr);
 		} else {
 			wwarning(_("Got unknown command %s"), command);
 		}
 
 		wfree(command);
 
+	} else if (wDockControlHandle(event)) {
+		return;
 	} else if (event->xclient.message_type == w_global.atom.wmaker.wm_function) {
 		WApplication *wapp;
 		int done = 0;
@@ -1265,6 +1299,12 @@ static void handleLeaveNotify(XEvent * event)
 		if (desc->handle_leavenotify)
 			(*desc->handle_leavenotify) (desc, event);
 	}
+#ifdef BALLOON_TEXT
+	/* A grab by another client, such as the menu of a dockapp, sends us
+	 * neither the button press nor the enter that would hide the balloon. */
+	if (event->xcrossing.mode == NotifyGrab)
+		wBalloonHide(wScreenForRootWindow(event->xcrossing.root));
+#endif
 }
 
 #ifdef USE_XSHAPE
@@ -1277,14 +1317,20 @@ static void handleShapeNotify(XEvent * event)
 		XShapeEvent xshape;
 	} ev;
 
+	if (shev->kind == ShapeInput) {
+		wwin = wWindowFor(shev->window);
+		if (wwin)
+			wWindowSetInputShape(wwin);
+		return;
+	}
+
 	while (XCheckTypedWindowEvent(dpy, shev->window, event->type, &ev.xevent)) {
-		if (ev.xshape.kind == ShapeBounding) {
-			if (ev.xshape.shaped == shev->shaped) {
-				*shev = ev.xshape;
-			} else {
-				XPutBackEvent(dpy, &ev.xevent);
-				break;
-			}
+		/* Only bounding events are merged: an input shape event is not lost */
+		if (ev.xshape.kind == ShapeBounding && ev.xshape.shaped == shev->shaped) {
+			*shev = ev.xshape;
+		} else {
+			XPutBackEvent(dpy, &ev.xevent);
+			break;
 		}
 	}
 
@@ -2192,6 +2238,9 @@ static void handleKeyPress(XEvent * event)
 	 * curpos tracks the last matched internal node.                      *
 	 * NULL means we are at the root (idle).                              *
 	 * ------------------------------------------------------------------ */
+
+	if (w_global.shortcut.curpos == NULL && wCommandKeysHandle(scr, &event->xkey, modifiers))
+		return;
 
 	if (w_global.shortcut.curpos != NULL) {
 		/*  Inside a chain: look for the next key among children */
