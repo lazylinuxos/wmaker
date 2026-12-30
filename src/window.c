@@ -1952,7 +1952,7 @@ void wWindowUpdateName(WWindow *wwin, const char *newTitle)
 		return;
 
 	if (!newTitle)
-		title = DEF_WINDOW_TITLE; /* the hint was removed */
+		title = _(DEF_WINDOW_TITLE); /* the hint was removed; msgid "Untitled" (switchmenu.c) */
 	else
 		title = newTitle;
 

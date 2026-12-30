@@ -867,7 +867,7 @@ msgstr ""
 
 #: ../src/main.c:447
 msgid " --version\t\tprint version and exit"
-msgstr " --versión\t\tmostrar versión y salir"
+msgstr " --version\t\tmostrar versión y salir"
 
 #: ../src/main.c:448
 msgid " --help\t\t\tshow this message"
