@@ -1170,8 +1170,8 @@ typedef struct {
  * no painel, acima deles, como pede a GPL (seção 2c) para programas
  * interativos: é uma questão de apresentação, não de titularidade.
  */
-#define BIG_WM_NAME          "Big WindowMaker"
-#define BIG_WM_CUSTOM_TITLE  "Big WindowMaker Custom"
+#define BIG_WM_NAME          "Window Maker"
+#define BIG_WM_CUSTOM_TITLE  "Contributors"
 static const char *const big_wm_custom_authors[] = {
 	"Rafael Ruscher",
 	"Barnab\xc3\xa9 Di Kartola",	/* Barnabé */
@@ -1427,7 +1427,7 @@ void wShowInfoPanel(WScreen *scr)
 		font = NULL;
 	}
 	WMSetLabelTextAlignment(panel->name2L, WACenter);
-	WMSetLabelText(panel->name2L, _("Based on BigLinux"));
+	WMSetLabelText(panel->name2L, _("LazyLinux"));
 
 	snprintf(buffer, sizeof(buffer), _("Version %s"), VERSION);
 	panel->versionL = WMCreateLabel(panel->win);
